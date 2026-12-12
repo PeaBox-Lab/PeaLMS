@@ -16,7 +16,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from . import audit as audit_chain
-from . import apikeys, content, engagement, hris, jobs, media, notifications, packages, reports, services, skills, syncing, xapi
+from . import apikeys, content, engagement, hris, jobs, media, notifications, packages, reports, scim, services, skills, syncing, xapi
 from .auth import issue_token, revoke_jti, rotate_session_epoch
 from .config import get_settings
 from .db import SCHEMA_VERSION
@@ -698,7 +698,9 @@ def export_course_package(req: Request, course_code: str) -> Result:
 def import_course_package(req: Request) -> Result:
     req.require("manage_content")
     data = req.body.get("package") or req.body
-    return Result(packages.import_package(data, req.actor), 201)
+    mode = str(req.body.get("mode", "create")).strip().lower() \
+        if isinstance(req.body, dict) else "create"
+    return Result(packages.import_package(data, req.actor, mode=mode), 201)
 
 
 def verify_course_package(req: Request) -> Result:
@@ -798,6 +800,77 @@ def list_xapi(req: Request) -> Result:
         object_id=req.query.get("object_id", ""),
         limit=limit, offset=offset,
     ))
+
+
+def _scim_int(values: dict, name: str, default: int) -> int:
+    try:
+        return int(values.get(name) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _scim_call(action) -> Result:
+    try:
+        return action()
+    except scim.ScimError as exc:
+        return Result(scim.error_payload(exc.status, exc.detail), exc.status)
+    except sqlite3.IntegrityError:
+        return Result(scim.error_payload(
+            409, "A user with this id or userName already exists"), 409)
+
+
+def list_scim_users(req: Request) -> Result:
+    req.require("manage_people")
+    return _scim_call(lambda: Result(scim.list_users(
+        filter_expr=req.query.get("filter", ""),
+        start_index=_scim_int(req.query, "startIndex", 1),
+        count=_scim_int(req.query, "count", 100),
+    )))
+
+
+def search_scim_users(req: Request) -> Result:
+    req.require("manage_people")
+    return _scim_call(lambda: Result(scim.list_users(
+        filter_expr=str(req.body.get("filter", "")),
+        start_index=_scim_int(req.body, "startIndex", 1),
+        count=_scim_int(req.body, "count", 100),
+    )))
+
+
+def get_scim_user(req: Request, user_id: str) -> Result:
+    req.require("manage_people")
+    return _scim_call(lambda: Result(scim.get_user(user_id)))
+
+
+def create_scim_user(req: Request) -> Result:
+    req.require("manage_people")
+
+    def action():
+        resource = scim.create_user(req.body, req.actor)
+        return Result(resource, 201, headers={
+            "Location": f"/api/v1/scim/v2/Users/{resource['id']}"})
+    return _scim_call(action)
+
+
+def replace_scim_user(req: Request, user_id: str) -> Result:
+    req.require("manage_people")
+    return _scim_call(lambda: Result(
+        scim.replace_user(user_id, req.body, req.actor)))
+
+
+def patch_scim_user(req: Request, user_id: str) -> Result:
+    req.require("manage_people")
+    return _scim_call(lambda: Result(
+        scim.patch_user(user_id, req.body, req.actor)))
+
+
+def delete_scim_user(req: Request, user_id: str) -> Result:
+    req.require("manage_people")
+
+    def action():
+        scim.delete_user(user_id, req.actor)
+        return Result("", 204)
+    return _scim_call(action)
 
 
 def course_accessibility(req: Request, course_code: str) -> Result:
@@ -1349,6 +1422,13 @@ ROUTES: list[Route] = [
     ("POST", re.compile(r"^/api-keys/(?P<key_id>\d+)/rotate$"), rotate_api_key),
     ("POST", re.compile(r"^/xapi/statements$"), record_xapi),
     ("GET", re.compile(r"^/xapi/statements$"), list_xapi),
+    ("GET", re.compile(r"^/scim/v2/Users$"), list_scim_users),
+    ("POST", re.compile(r"^/scim/v2/Users$"), create_scim_user),
+    ("POST", re.compile(r"^/scim/v2/Users/\.search$"), search_scim_users),
+    ("GET", re.compile(r"^/scim/v2/Users/(?P<user_id>[^/]+)$"), get_scim_user),
+    ("PUT", re.compile(r"^/scim/v2/Users/(?P<user_id>[^/]+)$"), replace_scim_user),
+    ("PATCH", re.compile(r"^/scim/v2/Users/(?P<user_id>[^/]+)$"), patch_scim_user),
+    ("DELETE", re.compile(r"^/scim/v2/Users/(?P<user_id>[^/]+)$"), delete_scim_user),
     ("GET", re.compile(r"^/import-jobs$"), import_jobs),
     ("POST", re.compile(r"^/hris/analyze$"), hris_analyze),
     ("POST", re.compile(r"^/hris/apply$"), hris_apply),

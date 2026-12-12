@@ -13,7 +13,7 @@ changelog, release notes, security guidance and this document.
   third*. A capability that protects people data or makes compliance evidence
   trustworthy outranks a feature that only looks good in a demo.
 
-## Current state — v0.8.0
+## Current state — v0.9.0
 
 - Enterprise controls from v0.2.0: migrations, manager scoping, assignment
   lifecycle, certification cycles, notifications, reporting and HRIS import.
@@ -40,11 +40,15 @@ changelog, release notes, security guidance and this document.
   (hashed, expiring, rotatable), an xAPI-lite statement store with automatic
   emission on completions/quiz attempts, an app-shell service worker, and a
   persistent browser sync queue replaying through the v0.7.0 ledger.
+- Provisioning and package maturity from v0.9.0: SCIM 2.0 user provisioning,
+  checksum-verified embedded media in course packages, update-mode package
+  imports for newer course versions, and Background Sync wake-ups for the
+  offline queue. No new schema (still v9).
 - Session revocation, fingerprint binding, loopback-only demo sessions,
   streaming media validation and RFC-correct media ranges.
 - Strict CSP with no inline handlers or styles and no third-party runtime
   dependencies.
-- 208 automated tests.
+- 220 automated tests.
 
 ## Market study — what we copy and what we refuse
 
@@ -208,14 +212,28 @@ prerequisites that are safe to build on.
   package update semantics + embedded media transfer, background-sync
   guarantees while the tab is closed.
 
-## v0.9.0 — Ecosystem and interoperability (candidate)
+## v0.9.0 — Provisioning and package maturity (shipped)
 
-Goal: fit into the surrounding enterprise stack without becoming it.
+### Shipped in v0.9.0
 
+- SCIM 2.0 user provisioning subset: list/filter/pagination, get, create,
+  PUT replace, JSON Patch subset, `.search`, deprovisioning — with standard
+  schemas/errors, authenticated by session or API key.
+- Package media embedding: files within budget travel base64-encoded and
+  are checksum-verified + re-stored via validated uploads on import.
+- Package update-import: strictly-newer course versions replace curriculum
+  transactionally and land as drafts; identical pack files deduplicate.
+- Background Sync: service worker `pealms-sync` tag wakes open pages to
+  flush the offline queue (registration on enqueue).
+
+### Carried forward to v1.0.0
+
+- Full LRS conformance (attachments, forwarding, agent profiles), Groups and
+  discovery for SCIM, SCORM sandboxed launch, LTI 1.3.
 - SCORM 1.2/2004 launch and attempt tracking in a sandboxed origin.
 - xAPI statements and an LRS bridge.
 - LTI 1.3 tool launch and deep linking.
-- HRIS connectors beyond CSV: Workday, SuccessFactors and generic SCIM 2.0.
+- HRIS connectors beyond CSV/SCIM: Workday, SuccessFactors.
 - Virtual classroom connectors with attendance sync.
 - Report builder and governed BI datasets.
 - Service accounts and API keys with scoped permissions and rotation.

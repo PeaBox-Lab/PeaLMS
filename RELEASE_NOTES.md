@@ -1,10 +1,26 @@
-# PeaLMS v0.8.0 Release Notes
+# PeaLMS v0.9.0 Release Notes
 
 ## Release theme
 
-Make the LMS fit its ecosystem: service accounts that integrations can
-authenticate as, xAPI statements recording every learning event, and a
-browser that keeps working — and syncing — when the network doesn't.
+Provisioning and package maturity: IdPs can create and deprovision learners
+over SCIM, course packages now carry their media with them and can update a
+course to a newer version, and offline work syncs even from a backgrounded
+tab.
+
+## v0.9.0 highlights
+
+- **SCIM 2.0 users.** List/filter/paginate, create, replace, patch and
+  deprovision over `/scim/v2/Users` with standard schemas and errors —
+  authenticate with a `manage_people` session or a service API key.
+- **Packages carry media.** Small files embed as checksum-verified base64
+  and are re-stored through the validated upload path on import; corrupt
+  embedded media fails the import instead of silently detaching lessons.
+- **Update imports.** A package whose course version is strictly newer
+  replaces the curriculum (landing as draft for the accessibility gate);
+  assignments survive, lesson progress follows replaced lessons.
+- **Background Sync.** Enqueueing offline work registers a service-worker
+  sync tag; on reconnect the worker wakes open pages to flush the queue.
+- **No schema change.** v0.9.0 reuses schema v9. 220 tests.
 
 ## v0.8.0 highlights
 
@@ -158,9 +174,11 @@ reseed it to see the current sample data. Production data is migrated in place.
   are not yet implemented.
 - The xAPI store is a lite subset (no attachments, forwarding, or full
   conformance suite). SCORM and LTI remain future work.
+- SCIM is a user-resource subset (no Groups, no ServiceProviderConfig
+  discovery, filter grammar is the documented `eq/ne/co/sw/ew/pr` + `and`).
 - Offline queue persists in localStorage (per browser profile, not synced
-  across devices) and replays on reconnect; there is no background-sync
-  guarantee while the tab is closed beyond the stored queue itself.
+  across devices). Background Sync wakes *open* pages; a fully closed
+  browser still replays the queue on next launch.
 - Package import does not embed media binaries: video lessons whose media is
   not already present (by checksum) import unattached for the author to
   re-upload. Imported courses always land as drafts.

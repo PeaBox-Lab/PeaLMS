@@ -2,12 +2,13 @@
 
 ## Release architecture
 
-v0.8.0 remains deliberately dependency-light: a Python standard-library HTTP
+v0.9.0 remains deliberately dependency-light: a Python standard-library HTTP
 service, SQLite transactional store, and a static HTML/CSS/JavaScript client.
 Configuration, identity, transport, routing, content, engagement, skills,
-media, notifications, jobs, packages, sync, keys, xAPI and reporting have
-explicit boundaries, and the schema is versioned through v9. See
-`docs/AUDIT.md` for the v0.6.0 review that produced the v0.6.0 release.
+media, notifications, jobs, packages, sync, keys, xAPI, SCIM and reporting
+have explicit boundaries, and the schema is versioned through v9 (v0.9.0 adds
+no tables). See `docs/AUDIT.md` for the v0.6.0 review that produced the
+v0.6.0 release.
 
 ```
 browser (CSP-safe vanilla JS)     trusted proxy (OIDC/SAML terminator)
@@ -32,6 +33,7 @@ lms/api.py           versioned routes, permission checks, error mapping
         ├── lms/syncing.py       idempotent offline-sync ledger
         ├── lms/apikeys.py       service-account API keys (hashed at rest)
         ├── lms/xapi.py          xAPI-lite statement store + auto-emission
+        ├── lms/scim.py          SCIM 2.0 user provisioning subset
         └── lms/reports.py       compliance + gradebook evidence export
         │
         ▼
@@ -57,6 +59,9 @@ Cross-cutting modules:
 - `lms/apikeys.py` — hashed service-account keys; `X-API-Key` verification.
 - `lms/xapi.py` — statement normalization/storage; emitted from
   `services.complete_assignment` and `content.submit_quiz` in-transaction.
+- `lms/scim.py` — SCIM↔employee mapping, filters, lifecycle operations.
+- `lms/packages.py` also embeds budgeted media (base64, checksum-verified)
+  and supports update-mode imports gated on course version.
 
 ## Request lifecycle
 

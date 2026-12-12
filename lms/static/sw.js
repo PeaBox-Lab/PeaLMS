@@ -20,6 +20,20 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+/* Background Sync (v0.9.0): when the browser fires the one-shot sync --
+   e.g. after connectivity returns with the tab still open in the
+   background -- ask any open page to replay its localStorage queue
+   through /sync/batch (the page holds the session; the worker cannot
+   authenticate API calls itself). */
+self.addEventListener('sync', (event) => {
+  if (event.tag !== 'pealms-sync') return;
+  event.waitUntil(
+    self.clients.matchAll({ includeUncontrolled: true }).then((clients) => {
+      clients.forEach((client) => client.postMessage({ type: 'flush-sync' }));
+    })
+  );
+});
+
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;

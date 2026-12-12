@@ -1,4 +1,4 @@
-# PeaLMS v0.8.0
+# PeaLMS v0.9.0
 
 A dependency-free corporate learning management system that is deliberately
 Moodle-like in capability and stricter than Moodle by construction: one SQLite
@@ -19,7 +19,10 @@ sync ledger for offline clients, quiz-attempt snapshots, and a
 hash-chained gradebook evidence export. v0.8.0 adds service-account API
 keys, an xAPI-lite statement store, and the browser offline layer: an
 app-shell service worker plus a persistent sync queue that replays
-progress/quiz actions through the idempotent sync endpoint.
+progress/quiz actions through the idempotent sync endpoint. v0.9.0 adds
+SCIM 2.0 user provisioning, embedded media in course packages with
+checksum-verified restore, update-mode package import for newer course
+versions, and Background Sync from the service worker to the queue.
 
 ## What works
 
@@ -64,8 +67,11 @@ progress/quiz actions through the idempotent sync endpoint.
 
 ### Course packages and offline sync (v0.7.0)
 - Signed, declarative course packages (JSON manifest + content hash + HMAC):
-  export any course, import it as a draft elsewhere. Imports never overwrite
-  an existing course and re-importing the same package is a no-op.
+  export any course, import it as a draft elsewhere. Media up to a size
+  budget is embedded (base64, checksum-verified on import). Create-mode
+  imports never overwrite; update-mode imports require a newer course
+  version and replace the curriculum as a draft; re-importing the identical
+  package file is a no-op.
 - Idempotent sync ledger: offline clients replay queued progress/quiz events
   with client-generated IDs; each event applies at most once and retries
   return the stored result. Quiz attempts carry client IDs and question
@@ -84,6 +90,9 @@ progress/quiz actions through the idempotent sync endpoint.
 - xAPI-lite statement store: statements are stored idempotently by UUID,
   queryable by actor/verb/object; assignment completions and quiz attempts
   emit statements automatically.
+- SCIM 2.0 user provisioning (`/scim/v2/Users`): list with filtering and
+  pagination, get/create/replace/patch/deprovision — for IdP/HRIS
+  connectors authenticating with user sessions or API keys.
 
 ### Notifications
 - Durable outbox with templates for assignment, due-soon, overdue,
@@ -311,6 +320,13 @@ POST   /api/v1/api-keys/{id}/revoke
 POST   /api/v1/api-keys/{id}/rotate
 POST   /api/v1/xapi/statements
 GET    /api/v1/xapi/statements
+GET    /api/v1/scim/v2/Users
+POST   /api/v1/scim/v2/Users
+POST   /api/v1/scim/v2/Users/.search
+GET    /api/v1/scim/v2/Users/{id}
+PUT    /api/v1/scim/v2/Users/{id}
+PATCH  /api/v1/scim/v2/Users/{id}
+DELETE /api/v1/scim/v2/Users/{id}
 GET    /api/v1/reports/compliance.csv
 GET    /api/v1/audit?event_type=&actor=&limit=&offset=
 POST   /api/v1/hris/analyze
@@ -336,14 +352,15 @@ causing a mass suspension.
 python -m unittest discover -s tests -v
 ```
 
-The 208 tests cover migrations, organization scoping, the assignment lifecycle,
+The 220 tests cover migrations, organization scoping, the assignment lifecycle,
 content and quizzes, cohorts, paths, gradebook, credentials, discussions,
 notifications, reporting, API permissions, session revocation, media validation,
 the HTTP transport, proxy identity, durable jobs and outbox delivery, skills
 and gap analysis, spaced retrieval, the accessibility gate, the hash-chained
 audit log, the v0.6.0 audit-fix regressions, course packages, the sync ledger,
 attempt snapshots, actor-bound media signing, the gradebook export,
-service-account API keys (including over HTTP) and xAPI statements.
+service-account API keys (including over HTTP), xAPI statements, SCIM user
+provisioning, embedded package media and update-imports.
 See `docs/AUDIT.md`.
 
 ## Project layout
@@ -366,6 +383,7 @@ See `docs/AUDIT.md`.
 - `lms/syncing.py` — idempotent offline-sync event ledger.
 - `lms/apikeys.py` — service-account API keys (hashed at rest, shown once).
 - `lms/xapi.py` — xAPI-lite statement store with auto-emission.
+- `lms/scim.py` — SCIM 2.0 user provisioning subset.
 - `lms/jobs.py` — durable job ledger, claims, retries and worker dispatch.
 - `lms/worker.py` — CLI entry point for scheduled job processing.
 - `lms/email.py` — optional SMTP transport for the notification outbox.

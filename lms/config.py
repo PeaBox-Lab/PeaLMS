@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .permissions import ROLE_PERMISSIONS
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 PACKAGE_ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_ROOT.parent
 STATIC_DIR = PACKAGE_ROOT / "static"

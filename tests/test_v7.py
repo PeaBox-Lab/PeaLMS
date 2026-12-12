@@ -95,7 +95,7 @@ class SchemaTests(IsolatedV7Db):
             self.assertTrue({"client_attempt_id", "question_snapshot_json"} <= cols)
 
     def test_meta_reports_v7(self):
-        self.assertEqual(self.call("GET", "/meta").payload["version"], "0.8.0")
+        self.assertEqual(self.call("GET", "/meta").payload["version"], "0.9.0")
 
 
 class MediaKeyTests(IsolatedV7Db):

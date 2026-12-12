@@ -119,6 +119,13 @@
   learning events carry client-generated IDs and are applied exactly once by
   the sync ledger; xAPI statements are actor-scoped (learners can only read
   their own, write their own).
+- SCIM user provisioning requires `manage_people` (session or API key).
+  Deprovisioning suspends the account and strips non-learner roles.
+  Embedded package media is checksum-verified before being re-stored
+  through the validated upload path; a mismatch aborts the import.
+  Update-mode package imports require a strictly newer course version,
+  land as drafts, and replace curriculum (lesson progress follows the
+  replaced lessons; assignments are retained).
 - HTML escaping before displaying returned values; CSV exports neutralise
   formula-injection prefixes.
 - Session switches cancel in-flight view and import work so stale identities

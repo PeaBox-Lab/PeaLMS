@@ -148,6 +148,14 @@ function enqueueSync(event, clientEventId) {
   queue.push({ client_event_id: clientEventId || newClientEventId(), ...event });
   writeSyncQueue(queue);
   toast('Offline — action queued and will sync when you reconnect');
+  // Background Sync (v0.9.0): ask the service worker to wake us on reconnect
+  // even if this tab is backgrounded. Unsupported browsers simply rely on
+  // the 'online' listener and the boot-time flush.
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.ready
+      .then((registration) => registration.sync && registration.sync.register('pealms-sync'))
+      .catch(() => {});
+  }
 }
 
 async function flushSyncQueue() {
@@ -173,6 +181,13 @@ async function flushSyncQueue() {
 }
 
 window.addEventListener('online', () => { flushSyncQueue().catch(() => {}); });
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    if (event.data && event.data.type === 'flush-sync') {
+      flushSyncQueue().catch(() => {});
+    }
+  });
+}
 
 function showApiKeyOnce(result) {
   const box = $('#apiKeyResult');
@@ -2496,12 +2511,13 @@ $('#packageFile').addEventListener('change', async (event) => {
   if (!file) return;
   try {
     const pack = JSON.parse(await file.text());
+    const mode = ($('#packageMode') && $('#packageMode').value) || 'create';
     const result = await api('/api/v1/packages/import', {
-      method: 'POST', body: JSON.stringify(pack),
+      method: 'POST', body: JSON.stringify({ package: pack, mode }),
     });
     toast(result.deduplicated
       ? `Package already imported (${result.course_code})`
-      : `Package imported as draft: ${result.course_code}`);
+      : `Package ${mode === 'update' ? 'updated' : 'imported'} as draft: ${result.course_code}`);
     await loadCatalog();
   } catch (error) {
     toast(error.message, true);

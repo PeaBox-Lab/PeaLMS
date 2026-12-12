@@ -2,6 +2,30 @@
 
 All notable product changes are documented here.
 
+## 0.9.0 — 2026-12-12
+
+### Added
+
+- SCIM 2.0 user provisioning (`/scim/v2/Users`): list with filter grammar
+  and pagination, get, create, replace (PUT), JSON Patch subset, `.search`,
+  and deprovisioning (suspend + strip non-learner roles). Standard SCIM
+  schemas and error payloads; authenticated by `manage_people` sessions or
+  API keys.
+- Course package media embedding: files within budget travel as base64 in
+  the manifest, checksum-verified and re-stored through validated uploads
+  on import; larger files remain checksum references.
+- Package update-import (`mode: "update"`): requires a strictly newer
+  course version, replaces curriculum transactionally, lands as draft;
+  identical pack files remain deduplicated in both modes.
+- Background Sync: the service worker listens for the `pealms-sync` tag and
+  messages open pages to flush the offline queue; enqueueing registers the
+  sync tag where supported.
+- Catalog import mode selector (create vs update).
+
+### Tests
+
+- 220 automated tests, including 12 v0.9.0 SCIM/package/background-sync tests.
+
 ## 0.8.0 — 2026-12-12
 
 ### Added

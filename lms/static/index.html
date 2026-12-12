@@ -10,7 +10,7 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header>
-  <div class="brand"><span class="brand-mark">L</span><strong>Corporate LMS</strong><small id="version">v0.8.0</small></div>
+  <div class="brand"><span class="brand-mark">L</span><strong>Corporate LMS</strong><small id="version">v0.9.0</small></div>
   <div class="session">
     <div id="demoControls" class="session-controls">
       <label for="role">View as</label>
@@ -69,6 +69,10 @@
     <div class="page-title">
       <div><h1>Course catalog</h1><p>Browse learning, continue where you left off, and track your progress.</p></div>
       <div class="actions">
+        <select id="packageMode" data-perm="manage_content" aria-label="Package import mode">
+          <option value="create">Import: new course</option>
+          <option value="update">Import: update existing (newer version)</option>
+        </select>
         <label class="upload-label" data-perm="manage_content">Import package<input id="packageFile" type="file" accept=".json,application/json" hidden></label>
         <button type="button" data-perm="manage_content" data-action="new-course">New course</button>
       </div>

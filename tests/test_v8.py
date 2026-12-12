@@ -83,7 +83,7 @@ class SchemaTests(IsolatedV8Db):
         self.assertTrue({"api_keys", "xapi_statements"} <= tables)
 
     def test_meta_reports_v8(self):
-        self.assertEqual(self.call("GET", "/meta").payload["version"], "0.8.0")
+        self.assertEqual(self.call("GET", "/meta").payload["version"], "0.9.0")
 
 
 class ApiKeyTests(IsolatedV8Db):
