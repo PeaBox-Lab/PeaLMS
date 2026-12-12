@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 from .audit import record
 from .db import connection, row, rows
-from . import notifications
+from . import notifications, xapi
 
 EMPLOYEE_FIELDS = [
     "employee_id", "user_name", "first_name", "last_name", "display_name", "work_email",
@@ -563,6 +563,13 @@ def complete_assignment(employee_id, course_code, score=None, actor=None):
                                     and passing is not None)},
             conn=conn,
         )
+        # xAPI emission in the same transaction (v0.8.0).
+        xapi.emit(employee_id,
+                  "completed" if status == "completed" else "failed",
+                  course_code, "course",
+                  {"success": status == "completed", "score": score,
+                   "cycle": assignment["cycle"]},
+                  stored_by=actor, conn=conn)
         if status == "completed" and employee and course:
             context = {
                 "first_name": employee["first_name"] or employee["display_name"],

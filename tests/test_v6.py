@@ -129,7 +129,7 @@ class SchemaTests(IsolatedV6Db):
 
     def test_meta_reports_v6(self):
         result = self.call("GET", "/meta")
-        self.assertEqual(result.payload["version"], "0.7.0")
+        self.assertEqual(result.payload["version"], "0.8.0")
 
 
 class AuditFixDomainTests(IsolatedV6Db):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "corporate-lms"
-version = "0.7.0"
+version = "0.8.0"
 description = "Dependency-free corporate LMS with learning content, engagement, skills and mastery evidence, credentials, guarded HRIS provisioning and enterprise pilot operations"
 readme = "README.md"
 requires-python = ">=3.10"

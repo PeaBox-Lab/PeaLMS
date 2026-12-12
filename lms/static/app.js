@@ -103,6 +103,84 @@ function downloadJson(data, filename) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
+/* ------------------------------------------------------- offline sync (v0.8.0) */
+
+const SYNC_QUEUE_KEY = 'pealms-sync-queue-v1';
+
+function newClientEventId() {
+  if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+    return window.crypto.randomUUID();
+  }
+  return 'evt-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+}
+
+function isNetworkError(error) {
+  return error instanceof TypeError
+    || /failed to fetch|network/i.test(String((error && error.message) || ''));
+}
+
+function readSyncQueue() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SYNC_QUEUE_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function writeSyncQueue(queue) {
+  try {
+    localStorage.setItem(SYNC_QUEUE_KEY, JSON.stringify(queue));
+  } catch (_) { /* storage unavailable: queue is best-effort */ }
+  updateSyncBadge();
+}
+
+function updateSyncBadge() {
+  const badge = $('#syncBadge');
+  if (!badge) return;
+  const count = readSyncQueue().length;
+  badge.textContent = count + ' queued';
+  badge.hidden = !count;
+}
+
+function enqueueSync(event, clientEventId) {
+  const queue = readSyncQueue();
+  queue.push({ client_event_id: clientEventId || newClientEventId(), ...event });
+  writeSyncQueue(queue);
+  toast('Offline — action queued and will sync when you reconnect');
+}
+
+async function flushSyncQueue() {
+  const queue = readSyncQueue();
+  if (!queue.length) return;
+  const generation = sessionGeneration;
+  try {
+    const result = await api('/api/v1/sync/batch', {
+      method: 'POST', body: JSON.stringify({ events: queue }),
+    });
+    if (!isCurrent(generation)) return;
+    writeSyncQueue([]);
+    if (result.applied || result.deduplicated) {
+      toast(`Synced ${result.applied + result.deduplicated} queued action(s)`);
+    }
+    if (result.errors) {
+      toast(`${result.errors} queued action(s) could not be applied`, true);
+    }
+    await loadView(state.view);
+  } catch (_) {
+    updateSyncBadge(); // still offline or unauthenticated: keep the queue
+  }
+}
+
+window.addEventListener('online', () => { flushSyncQueue().catch(() => {}); });
+
+function showApiKeyOnce(result) {
+  const box = $('#apiKeyResult');
+  if (!box) return;
+  box.hidden = false;
+  box.textContent = `API key for "${result.name}" (${result.actor}): ${result.api_key} — copy it now; it will not be shown again.`;
+}
+
 function authHeaders() {
   return state.token ? { Authorization: 'Bearer ' + state.token } : {};
 }
@@ -772,10 +850,19 @@ function renderQuizResult(lessonId, result) {
 }
 
 async function completeLesson(lessonId) {
-  const result = await api(`/api/v1/lessons/${lessonId}/progress`, {
-    method: 'POST',
-    body: JSON.stringify({ completed: true }),
-  });
+  let result;
+  try {
+    result = await api(`/api/v1/lessons/${lessonId}/progress`, {
+      method: 'POST',
+      body: JSON.stringify({ completed: true }),
+    });
+  } catch (error) {
+    if (isNetworkError(error)) {
+      enqueueSync({ type: 'lesson_progress', lesson_id: Number(lessonId), completed: true });
+      return;
+    }
+    throw error;
+  }
   toast('Lesson complete');
   await refreshCourse();
   if (result.assignment && result.assignment.status === 'completed') {
@@ -1248,6 +1335,24 @@ async function loadOperations() {
       ? table(['#', 'Recipient', 'Template', 'Status', 'Transport', 'Attempts', 'Last error'], deliveryRows)
       : '<div class="empty">No delivery attempts have been recorded.</div>';
     $('#operationsMeta').textContent = `${queued.total} job(s) · ${deliveries.total} delivery attempt(s)`;
+    if (can('manage_people')) {
+      const keys = await api('/api/v1/api-keys').catch(() => null);
+      if (!isCurrent(generation)) return;
+      const keyRows = (keys || []).map((item) => [
+        `<strong>${esc(item.name)}</strong><br><small>${esc(item.actor)}</small>`,
+        `<span class="tag">${esc(item.role)}</span>`,
+        `<code>${esc(item.key_prefix)}…</code>`,
+        esc((item.expires_at || 'never').slice(0, 10)),
+        item.revoked_at ? '<span class="tag red">Revoked</span>'
+          : `<span class="tag green">Active</span> · ${esc(item.use_count)} used`,
+        item.revoked_at
+          ? '<span class="muted">—</span>'
+          : `<button type="button" class="small" data-action="rotate-api-key" data-key="${esc(item.id)}">Rotate</button> <button type="button" class="small secondary" data-action="revoke-api-key" data-key="${esc(item.id)}">Revoke</button>`,
+      ]);
+      $('#apiKeyRows').innerHTML = keyRows.length
+        ? table(['Key', 'Role', 'Prefix', 'Expires', 'Status', ''], keyRows)
+        : '<div class="empty">No API keys yet.</div>';
+    }
   } catch (error) {
     if (isCurrent(generation)) toast(error.message, true);
   }
@@ -1860,6 +1965,14 @@ document.addEventListener('click', async (event) => {
       await api(`/api/v1/jobs/${target.dataset.job}/retry`, { method: 'POST', body: '{}' });
       toast('Job queued for retry');
       await loadOperations();
+    } else if (action === 'revoke-api-key') {
+      await api(`/api/v1/api-keys/${target.dataset.key}/revoke`, { method: 'POST', body: '{}' });
+      toast('API key revoked');
+      await loadOperations();
+    } else if (action === 'rotate-api-key') {
+      const rotated = await api(`/api/v1/api-keys/${target.dataset.key}/rotate`, { method: 'POST', body: '{}' });
+      showApiKeyOnce(rotated);
+      await loadOperations();
     } else if (action === 'export-csv') {
       await exportCsv();
     } else if (action === 'apply-policies') {
@@ -2203,9 +2316,24 @@ document.addEventListener('submit', async (event) => {
         return checked ? Number(checked.value) : -1;
       });
       const lessonId = Number(form.dataset.lesson);
-      const result = await api(`/api/v1/lessons/${lessonId}/quiz/attempt`, {
-        method: 'POST', body: JSON.stringify({ answers }),
-      });
+      if (!form.dataset.clientAttemptId) {
+        form.dataset.clientAttemptId = newClientEventId();
+      }
+      const clientAttemptId = form.dataset.clientAttemptId;
+      let result;
+      try {
+        result = await api(`/api/v1/lessons/${lessonId}/quiz/attempt`, {
+          method: 'POST',
+          body: JSON.stringify({ answers, client_attempt_id: clientAttemptId }),
+        });
+      } catch (error) {
+        if (isNetworkError(error)) {
+          enqueueSync({ type: 'quiz_attempt', lesson_id: lessonId, answers }, clientAttemptId);
+          return;
+        }
+        throw error;
+      }
+      delete form.dataset.clientAttemptId;
       await refreshCourse(false);
       renderCourse();
       renderQuizResult(lessonId, result);
@@ -2345,6 +2473,23 @@ $('#auditFilter').addEventListener('submit', (event) => {
 $('#learnerSelect').addEventListener('change', () => loadLearning());
 $('#gradebookLearner').addEventListener('change', () => loadGradebook());
 $('#skillsLearner').addEventListener('change', () => loadSkills());
+$('#apiKeyForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    const body = {
+      name: $('#apiKeyName').value.trim(),
+      role: $('#apiKeyRole').value,
+    };
+    const days = Number($('#apiKeyExpiry').value || 0);
+    if (days) body.expires_days = days;
+    const created = await api('/api/v1/api-keys', {
+      method: 'POST', body: JSON.stringify(body),
+    });
+    showApiKeyOnce(created);
+    event.target.reset();
+    await loadOperations();
+  } catch (error) { toast(error.message, true); }
+});
 $('#packageFile').addEventListener('change', async (event) => {
   const file = event.target.files && event.target.files[0];
   event.target.value = '';
@@ -2446,7 +2591,12 @@ $('#actor').addEventListener('change', () => {
     }
     if (!location.hash) history.replaceState(null, '', '#/dashboard');
     lastRouteHash = location.hash;
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+    updateSyncBadge();
     await refreshSession({ reload: false });
+    flushSyncQueue().catch(() => {});
     await Promise.all([loadDashboard(), loadCatalog()]);
     if (location.hash !== '#/dashboard') routeFromHash(true);
   } catch (error) {

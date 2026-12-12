@@ -10,7 +10,7 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header>
-  <div class="brand"><span class="brand-mark">L</span><strong>Corporate LMS</strong><small id="version">v0.7.0</small></div>
+  <div class="brand"><span class="brand-mark">L</span><strong>Corporate LMS</strong><small id="version">v0.8.0</small></div>
   <div class="session">
     <div id="demoControls" class="session-controls">
       <label for="role">View as</label>
@@ -27,6 +27,7 @@
       <input id="actor" value="demo-admin" autocomplete="username">
       <button type="button" class="ghost" data-action="refresh-session">Switch</button>
     </div>
+    <span id="syncBadge" class="pill" hidden>0 queued</span>
     <button type="button" class="bell" data-action="show-notifications">
       Alerts <span id="bellCount" class="pill" hidden>0</span>
     </button>
@@ -189,6 +190,26 @@
     <article class="card">
       <h2>Delivery attempts</h2>
       <div id="outboxRows" class="table-wrap"></div>
+    </article>
+    <article class="card" data-perm="manage_people">
+      <h2>Service-account API keys</h2>
+      <p class="meta-line">Keys authenticate integrations via the <code>X-API-Key</code> header. The plaintext is shown once, at creation or rotation.</p>
+      <div id="apiKeyResult" class="notice" role="status" hidden></div>
+      <form id="apiKeyForm" class="filters">
+        <label>Name<input id="apiKeyName" required placeholder="HRIS sync"></label>
+        <label>Role<select id="apiKeyRole">
+          <option value="learner">Learner</option>
+          <option value="manager">Manager</option>
+          <option value="instructor">Instructor</option>
+          <option value="auditor">Auditor</option>
+          <option value="compliance_officer">Compliance officer</option>
+          <option value="learning_admin">Learning admin</option>
+          <option value="platform_admin">Platform admin</option>
+        </select></label>
+        <label>Expires (days)<input id="apiKeyExpiry" type="number" min="1" max="3650" placeholder="Optional"></label>
+        <button type="submit">Create key</button>
+      </form>
+      <div id="apiKeyRows" class="table-wrap"></div>
     </article>
     <p id="operationsMeta" class="meta-line"></p>
   </section>

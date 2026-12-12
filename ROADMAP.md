@@ -13,7 +13,7 @@ changelog, release notes, security guidance and this document.
   third*. A capability that protects people data or makes compliance evidence
   trustworthy outranks a feature that only looks good in a demo.
 
-## Current state — v0.7.0
+## Current state — v0.8.0
 
 - Enterprise controls from v0.2.0: migrations, manager scoping, assignment
   lifecycle, certification cycles, notifications, reporting and HRIS import.
@@ -36,11 +36,15 @@ changelog, release notes, security guidance and this document.
   actor-bound media URLs, signed declarative course packages with idempotent
   import, idempotent sync ledger (client event IDs), quiz attempt snapshots
   with client IDs, and a hash-chained gradebook evidence export.
+- Integrations and browser offline from v0.8.0: service-account API keys
+  (hashed, expiring, rotatable), an xAPI-lite statement store with automatic
+  emission on completions/quiz attempts, an app-shell service worker, and a
+  persistent browser sync queue replaying through the v0.7.0 ledger.
 - Session revocation, fingerprint binding, loopback-only demo sessions,
   streaming media validation and RFC-correct media ranges.
 - Strict CSP with no inline handlers or styles and no third-party runtime
   dependencies.
-- 195 automated tests.
+- 208 automated tests.
 
 ## Market study — what we copy and what we refuse
 
@@ -185,7 +189,26 @@ prerequisites that are safe to build on.
 - Full per-user media enforcement for anonymous loads (requires cookie
   sessions or a media proxy; see v0.5 carried-forward hardening).
 
-## v0.8.0 — Ecosystem and interoperability (candidate)
+## v0.8.0 — Integrations and browser offline (shipped)
+
+### Shipped in v0.8.0
+
+- Service-account API keys with hashed storage, expiry, rotation, revocation
+  and usage accounting; authenticated over HTTP via `X-API-Key`.
+- xAPI-lite statement store (idempotent by UUID, actor-scoped reads/writes)
+  with automatic emission for assignment completions and quiz attempts.
+- Browser offline layer: app-shell service worker, persistent sync queue for
+  progress/quiz actions (header badge, replay on boot/reconnect through the
+  v0.7.0 sync ledger), client attempt IDs on direct submissions.
+
+### Carried forward to v0.9.0
+
+- Full LRS conformance (attachments, forwarding, agent profiles), SCORM
+  launch/tracking in a sandboxed origin, LTI 1.3, SCIM/HRIS connectors,
+  package update semantics + embedded media transfer, background-sync
+  guarantees while the tab is closed.
+
+## v0.9.0 — Ecosystem and interoperability (candidate)
 
 Goal: fit into the surrounding enterprise stack without becoming it.
 

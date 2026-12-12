@@ -16,7 +16,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from . import audit as audit_chain
-from . import content, engagement, hris, jobs, media, notifications, packages, reports, services, skills, syncing
+from . import apikeys, content, engagement, hris, jobs, media, notifications, packages, reports, services, skills, syncing, xapi
 from .auth import issue_token, revoke_jti, rotate_session_epoch
 from .config import get_settings
 from .db import SCHEMA_VERSION
@@ -383,6 +383,8 @@ def submit_quiz(req: Request, lesson_id: str) -> Result:
     return Result(content.submit_quiz(
         employee_id, int(lesson_id), req.body.get("answers", []), req.actor,
         privileged=_learning_privileged(req),
+        client_attempt_id=(str(req.body.get("client_attempt_id")).strip() or None)
+        if req.body.get("client_attempt_id") else None,
     ), 201)
 
 
@@ -730,6 +732,72 @@ def gradebook_export(req: Request) -> Result:
         employee_ids = services.manager_subtree(req.actor)
     return Result(reports.gradebook_export(
         employee_ids=employee_ids, department=req.query.get("department")))
+
+
+def list_api_keys(req: Request) -> Result:
+    req.require("manage_people")
+    return Result(apikeys.list_keys())
+
+
+def create_api_key(req: Request) -> Result:
+    req.require("manage_people")
+    return Result(apikeys.create_key(req.body, req.actor), 201)
+
+
+def revoke_api_key(req: Request, key_id: str) -> Result:
+    req.require("manage_people")
+    return Result(apikeys.revoke_key(int(key_id), req.actor))
+
+
+def rotate_api_key(req: Request, key_id: str) -> Result:
+    req.require("manage_people")
+    return Result(apikeys.rotate_key(int(key_id), req.actor))
+
+
+def _xapi_privileged(req: Request) -> bool:
+    return bool(req.can("manage_learning") or req.can("audit")
+                or (req.identity or {}).get("source") == "api_key")
+
+
+def record_xapi(req: Request) -> Result:
+    req.require("read")
+    batch = req.body.get("statements") if isinstance(req.body, dict) else None
+    inputs = batch if isinstance(batch, list) else [req.body]
+    privileged = _xapi_privileged(req)
+    results = []
+    for statement in inputs:
+        try:
+            normalized = xapi.normalize(statement)
+        except (ValueError, TypeError) as exc:
+            results.append({"statement_id": "", "stored": False,
+                            "deduplicated": False, "error": str(exc)})
+            continue
+        if normalized["actor"] != req.actor and not privileged:
+            results.append({"statement_id": normalized["statement_id"],
+                            "stored": False, "deduplicated": False,
+                            "error": "You may only record statements for yourself"})
+            continue
+        results.append(xapi.record_statement(statement, req.actor))
+    if isinstance(batch, list):
+        return Result({"results": results}, 201)
+    result = results[0] if results else {"error": "No statement supplied"}
+    if "error" in result:
+        return Result(result, 400)
+    return Result(result, 200 if result.get("deduplicated") else 201)
+
+
+def list_xapi(req: Request) -> Result:
+    req.require("read")
+    limit, offset = _paging(req, 100)
+    actor_filter = req.query.get("actor", "")
+    if not _xapi_privileged(req):
+        actor_filter = req.actor or ""
+    return Result(xapi.list_statements(
+        actor=actor_filter,
+        verb=req.query.get("verb", ""),
+        object_id=req.query.get("object_id", ""),
+        limit=limit, offset=offset,
+    ))
 
 
 def course_accessibility(req: Request, course_code: str) -> Result:
@@ -1275,6 +1343,12 @@ ROUTES: list[Route] = [
     ("POST", re.compile(r"^/sync/events$"), sync_event),
     ("POST", re.compile(r"^/sync/batch$"), sync_batch),
     ("GET", re.compile(r"^/reports/gradebook-export$"), gradebook_export),
+    ("GET", re.compile(r"^/api-keys$"), list_api_keys),
+    ("POST", re.compile(r"^/api-keys$"), create_api_key),
+    ("POST", re.compile(r"^/api-keys/(?P<key_id>\d+)/revoke$"), revoke_api_key),
+    ("POST", re.compile(r"^/api-keys/(?P<key_id>\d+)/rotate$"), rotate_api_key),
+    ("POST", re.compile(r"^/xapi/statements$"), record_xapi),
+    ("GET", re.compile(r"^/xapi/statements$"), list_xapi),
     ("GET", re.compile(r"^/import-jobs$"), import_jobs),
     ("POST", re.compile(r"^/hris/analyze$"), hris_analyze),
     ("POST", re.compile(r"^/hris/apply$"), hris_apply),

@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import api, identity as proxy_identity, media
+from . import api, apikeys, identity as proxy_identity, media
 from .auth import issue_token as issue_demo_token
 from .auth import verify_token
 from .config import get_settings
@@ -104,6 +104,11 @@ class Handler(BaseHTTPRequestHandler):
             return verified
         if settings.auth_mode == "proxy":
             return None
+        api_key = self.headers.get("X-API-Key", "")
+        if api_key:
+            # Service-account credential (v0.8.0). An invalid key fails
+            # closed rather than falling through to a bearer token.
+            return apikeys.verify_key(api_key)
         header = self.headers.get("Authorization", "")
         if header.startswith("Bearer "):
             return verify_token(

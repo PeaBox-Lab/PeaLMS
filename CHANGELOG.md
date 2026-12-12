@@ -2,6 +2,27 @@
 
 All notable product changes are documented here.
 
+## 0.8.0 — 2026-12-12
+
+### Added
+
+- Service-account API keys: create/list/revoke/rotate with hashed storage,
+  plaintext shown once, per-key role + optional expiry, `X-API-Key` auth
+  (fails closed on invalid keys, ignored in pure proxy mode), Operations UI.
+- xAPI-lite statement store: idempotent-by-UUID statements
+  (`POST`/`GET /xapi/statements`, batch supported, actor-scoped), with
+  automatic emission on assignment completion and quiz attempts.
+- Browser offline layer: app-shell service worker (`worker-src 'self'` CSP),
+  persistent localStorage sync queue for progress/quiz actions taken offline,
+  replay via `/sync/batch` on boot/reconnect, queued-count header badge, and
+  client attempt IDs on direct quiz submissions.
+- Schema migration 9: `api_keys`, `xapi_statements`.
+
+### Tests
+
+- 208 automated tests, including 13 v0.8.0 API-key (incl. over HTTP) and
+  xAPI tests.
+
 ## 0.7.0 — 2026-12-12
 
 ### Added

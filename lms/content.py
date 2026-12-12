@@ -13,7 +13,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
-from . import media, services
+from . import media, services, xapi
 from .audit import record
 from .db import connection, row
 
@@ -1119,6 +1119,11 @@ def submit_quiz(employee_id, lesson_id, answers, actor=None, privileged=False,
         record("QuizAttempted", actor, "lesson", int(lesson_id),
                {"score": score, "passed": passed, "course_code": lesson["course_code"]},
                conn=conn)
+        # xAPI emission in the same transaction (v0.8.0).
+        xapi.emit(employee_id, "passed" if passed else "failed",
+                  f"lesson:{int(lesson_id)}", "lesson",
+                  {"score": score, "success": passed},
+                  stored_by=actor, conn=conn)
         attempts = int(conn.execute(
             "SELECT COUNT(*) FROM quiz_attempts WHERE employee_id=? AND lesson_id=?",
             (employee_id, int(lesson_id)),

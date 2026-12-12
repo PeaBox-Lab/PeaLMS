@@ -2,12 +2,12 @@
 
 ## Release architecture
 
-v0.7.0 remains deliberately dependency-light: a Python standard-library HTTP
+v0.8.0 remains deliberately dependency-light: a Python standard-library HTTP
 service, SQLite transactional store, and a static HTML/CSS/JavaScript client.
 Configuration, identity, transport, routing, content, engagement, skills,
-media, notifications, jobs, packages, sync and reporting have explicit
-boundaries, and the schema is versioned through v8. See `docs/AUDIT.md` for
-the v0.6.0 review that produced the v0.6.0 release.
+media, notifications, jobs, packages, sync, keys, xAPI and reporting have
+explicit boundaries, and the schema is versioned through v9. See
+`docs/AUDIT.md` for the v0.6.0 review that produced the v0.6.0 release.
 
 ```
 browser (CSP-safe vanilla JS)     trusted proxy (OIDC/SAML terminator)
@@ -30,6 +30,8 @@ lms/api.py           versioned routes, permission checks, error mapping
         ├── lms/skills.py        taxonomy, proficiency evidence, gap analysis
         ├── lms/packages.py      signed course package export/import/verify
         ├── lms/syncing.py       idempotent offline-sync ledger
+        ├── lms/apikeys.py       service-account API keys (hashed at rest)
+        ├── lms/xapi.py          xAPI-lite statement store + auto-emission
         └── lms/reports.py       compliance + gradebook evidence export
         │
         ▼
@@ -52,6 +54,9 @@ Cross-cutting modules:
 - `lms/skills.py` — skills taxonomy, proficiency evidence and gap analysis.
 - `lms/packages.py` — canonical signed manifests, idempotent import as draft.
 - `lms/syncing.py` — client-event idempotency ledger for offline replay.
+- `lms/apikeys.py` — hashed service-account keys; `X-API-Key` verification.
+- `lms/xapi.py` — statement normalization/storage; emitted from
+  `services.complete_assignment` and `content.submit_quiz` in-transaction.
 
 ## Request lifecycle
 
@@ -95,6 +100,9 @@ Core entities:
 - `sync_events` — applied offline events and their stored results.
 - `quiz_attempts.client_attempt_id` / `question_snapshot_json` — idempotent,
   replayable attempt evidence bound to the questions as answered.
+- `api_keys` — service-account credentials (SHA-256 hashes only, prefix,
+  role, expiry/revocation/usage).
+- `xapi_statements` — normalized statements, idempotent by UUID.
 - `audit_events.prev_hash`/`entry_hash` — SHA-256 hash chain (genesis backfilled).
 - `discussions`, `discussion_posts` — threaded course conversations.
 - `notifications` — durable outbox and inbox, with retry and dead-letter metadata.
@@ -256,8 +264,8 @@ warnings or row errors respectively.
 1. Full federated identity, cookie hardening and shared rate-limit infrastructure.
 2. PostgreSQL repositories and tenant context on every query.
 3. Delegated administration with scoped grants and cross-tenant access tests.
-4. Browser offline client (service worker, local queue) on the v0.7.0
-   server primitives; package update semantics and embedded media transfer.
+4. Full LRS conformance, SCORM sandbox origin, package update semantics and
+   embedded media transfer; background-sync guarantees for closed tabs.
 5. Transactional outbox to an event bus and signed webhooks.
 6. Permission-aware search and governed analytics.
 7. Formal SLOs, backups, restore exercises and disaster recovery.

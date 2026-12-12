@@ -676,6 +676,50 @@ MIGRATIONS: tuple[Migration, ...] = (
             "ON sync_events(employee_id, id)",
         ),
     ),
+    Migration(
+        9,
+        "service_keys_and_xapi",
+        (
+            # Service-account API keys (v0.8.0): only SHA-256 hashes stored.
+            """
+            CREATE TABLE IF NOT EXISTS api_keys (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              name TEXT NOT NULL,
+              actor TEXT NOT NULL,
+              role TEXT NOT NULL,
+              key_prefix TEXT NOT NULL DEFAULT '',
+              key_hash TEXT NOT NULL UNIQUE,
+              created_by TEXT,
+              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              expires_at TEXT,
+              revoked_at TEXT,
+              last_used_at TEXT,
+              use_count INTEGER NOT NULL DEFAULT 0
+            )
+            """,
+            # xAPI-lite statement store: idempotent by statement UUID.
+            """
+            CREATE TABLE IF NOT EXISTS xapi_statements (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              statement_id TEXT NOT NULL UNIQUE,
+              actor TEXT NOT NULL,
+              verb TEXT NOT NULL,
+              verb_short TEXT NOT NULL DEFAULT '',
+              object_id TEXT NOT NULL,
+              object_type TEXT NOT NULL DEFAULT '',
+              result_json TEXT NOT NULL DEFAULT '{}',
+              context_json TEXT NOT NULL DEFAULT '{}',
+              stored_by TEXT,
+              stored_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_api_keys_actor ON api_keys(actor)",
+            "CREATE INDEX IF NOT EXISTS idx_xapi_actor_verb "
+            "ON xapi_statements(actor, verb_short, id)",
+            "CREATE INDEX IF NOT EXISTS idx_xapi_object "
+            "ON xapi_statements(object_id, id)",
+        ),
+    ),
 )
 
 SCHEMA_VERSION = max(m.version for m in MIGRATIONS)

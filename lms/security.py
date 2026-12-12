@@ -54,7 +54,7 @@ SECURITY_HEADERS = {
         "default-src 'self'; script-src 'self'; style-src 'self'; "
         "img-src 'self' data: https:; media-src 'self'; "
         "frame-src https://www.youtube-nocookie.com; "
-        "connect-src 'self'; font-src 'self'; "
+        "connect-src 'self'; font-src 'self'; worker-src 'self'; "
         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
         "form-action 'self'"
     ),

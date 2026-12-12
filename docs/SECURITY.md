@@ -17,6 +17,11 @@
   known employee actor (or `demo-admin`). **Never enable demo mode behind a
   reverse proxy**: the TCP peer would be the proxy, so every proxied client
   looks loopback and could impersonate any role (audit H3).
+- Service-account API keys (`X-API-Key`) authenticate integrations with the
+  same role catalogue as user sessions. Only SHA-256 hashes are stored; the
+  plaintext is shown once at creation/rotation. Keys can expire and be
+  revoked/rotated, usage is counted, and an invalid key fails closed rather
+  than falling through to bearer auth. Keys are ignored in pure `proxy` mode.
 - Proxy mode accepts only short HMAC-signed assertions from configured trusted
   proxy networks. Assertions must carry a known subject, fresh `iat`/`exp` within
   the configured skew and a replay nonce; roles are derived from a server-side
@@ -109,6 +114,11 @@
   response `Server` headers do not disclose the Python version.
 - Publishing a course runs the accessibility gate (transcript/alternative
   text for media lessons, alt text for thumbnails).
+- The service worker caches only the static app shell (`/`, CSS, JS);
+  `/api/` and `/media/` traffic is never served from cache. Offline-queued
+  learning events carry client-generated IDs and are applied exactly once by
+  the sync ledger; xAPI statements are actor-scoped (learners can only read
+  their own, write their own).
 - HTML escaping before displaying returned values; CSV exports neutralise
   formula-injection prefixes.
 - Session switches cancel in-flight view and import work so stale identities

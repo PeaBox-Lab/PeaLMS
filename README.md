@@ -1,4 +1,4 @@
-# PeaLMS v0.7.0
+# PeaLMS v0.8.0
 
 A dependency-free corporate learning management system that is deliberately
 Moodle-like in capability and stricter than Moodle by construction: one SQLite
@@ -16,7 +16,10 @@ audit-fix pass detailed in `docs/AUDIT.md`. v0.7.0 adds the offline
 prerequisites: a dedicated media signing key with actor-bound media URLs,
 signed declarative course packages with idempotent import, an idempotent
 sync ledger for offline clients, quiz-attempt snapshots, and a
-hash-chained gradebook evidence export.
+hash-chained gradebook evidence export. v0.8.0 adds service-account API
+keys, an xAPI-lite statement store, and the browser offline layer: an
+app-shell service worker plus a persistent sync queue that replays
+progress/quiz actions through the idempotent sync endpoint.
 
 ## What works
 
@@ -70,6 +73,17 @@ hash-chained gradebook evidence export.
 - Dedicated media signing key (`LMS_MEDIA_SIGNING_SECRET`, falls back to the
   session secret) and actor-bound media URLs: a signed link minted for one
   user is rejected when presented with another user's session.
+- Browser offline layer: a service worker caches the app shell, and
+  progress/quiz actions made while offline queue locally and replay through
+  the sync endpoint on reconnect (with a queued-count badge in the header).
+
+### Integrations (v0.8.0)
+- Service-account API keys (`X-API-Key` header): hashed at rest, shown once,
+  scoped to one application role, expirable/revocable/rotatable from the
+  Operations view. Keys are ignored in pure proxy auth mode.
+- xAPI-lite statement store: statements are stored idempotently by UUID,
+  queryable by actor/verb/object; assignment completions and quiz attempts
+  emit statements automatically.
 
 ### Notifications
 - Durable outbox with templates for assignment, due-soon, overdue,
@@ -95,7 +109,7 @@ hash-chained gradebook evidence export.
   policy reassessment.
 
 ### Platform
-- Versioned schema migrations through v8, including adoption of v0.1.0
+- Versioned schema migrations through v9, including adoption of v0.1.0
   databases.
 - HMAC session tokens bound to browser fingerprint, with revocation and
   server-side epoch rotation.
@@ -291,6 +305,12 @@ POST   /api/v1/packages/verify
 POST   /api/v1/sync/events
 POST   /api/v1/sync/batch
 GET    /api/v1/reports/gradebook-export
+GET    /api/v1/api-keys
+POST   /api/v1/api-keys
+POST   /api/v1/api-keys/{id}/revoke
+POST   /api/v1/api-keys/{id}/rotate
+POST   /api/v1/xapi/statements
+GET    /api/v1/xapi/statements
 GET    /api/v1/reports/compliance.csv
 GET    /api/v1/audit?event_type=&actor=&limit=&offset=
 POST   /api/v1/hris/analyze
@@ -316,13 +336,14 @@ causing a mass suspension.
 python -m unittest discover -s tests -v
 ```
 
-The 195 tests cover migrations, organization scoping, the assignment lifecycle,
+The 208 tests cover migrations, organization scoping, the assignment lifecycle,
 content and quizzes, cohorts, paths, gradebook, credentials, discussions,
 notifications, reporting, API permissions, session revocation, media validation,
 the HTTP transport, proxy identity, durable jobs and outbox delivery, skills
 and gap analysis, spaced retrieval, the accessibility gate, the hash-chained
 audit log, the v0.6.0 audit-fix regressions, course packages, the sync ledger,
-attempt snapshots, actor-bound media signing and the gradebook export.
+attempt snapshots, actor-bound media signing, the gradebook export,
+service-account API keys (including over HTTP) and xAPI statements.
 See `docs/AUDIT.md`.
 
 ## Project layout
@@ -343,6 +364,8 @@ See `docs/AUDIT.md`.
 - `lms/skills.py` — skills taxonomy, proficiency evidence, gap analysis.
 - `lms/packages.py` — signed declarative course package export/import/verify.
 - `lms/syncing.py` — idempotent offline-sync event ledger.
+- `lms/apikeys.py` — service-account API keys (hashed at rest, shown once).
+- `lms/xapi.py` — xAPI-lite statement store with auto-emission.
 - `lms/jobs.py` — durable job ledger, claims, retries and worker dispatch.
 - `lms/worker.py` — CLI entry point for scheduled job processing.
 - `lms/email.py` — optional SMTP transport for the notification outbox.

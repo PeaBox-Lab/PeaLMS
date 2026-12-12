@@ -1,10 +1,25 @@
-# PeaLMS v0.7.0 Release Notes
+# PeaLMS v0.8.0 Release Notes
 
 ## Release theme
 
-Lay the offline groundwork safely: signed course packages you can verify and
-re-import, an idempotent sync ledger for disconnected learners, replayable
-quiz evidence, and media links bound to the user they were minted for.
+Make the LMS fit its ecosystem: service accounts that integrations can
+authenticate as, xAPI statements recording every learning event, and a
+browser that keeps working — and syncing — when the network doesn't.
+
+## v0.8.0 highlights
+
+- **Service-account API keys.** Integrations send `X-API-Key`; keys are
+  hashed at rest, shown once, scoped to a single role, and can expire,
+  rotate, or be revoked from Operations. Invalid keys fail closed, and keys
+  are ignored in pure proxy (IdP) mode.
+- **xAPI-lite LRS.** Statements store idempotently by UUID and are queryable
+  by actor/verb/object. Completions and quiz attempts emit statements
+  automatically, in the same transaction as the learning event.
+- **Browser offline.** A service worker caches the app shell; progress and
+  quiz actions taken offline queue in the browser (header badge shows the
+  count) and replay through the idempotent sync endpoint on reconnect —
+  exactly-once, because every event carries a client-generated ID.
+- **Schema v9.** `api_keys`, `xapi_statements`. 208 tests.
 
 ## v0.7.0 highlights
 
@@ -119,9 +134,9 @@ gating and passive-video-only learning.
 2. Run `python -m lms.server --migrate-only`.
 3. Start the application normally.
 
-Migrations 4–8 add engagement tables, session controls, the job/delivery
-ledger, skills/mastery/audit-chain storage, and packages/sync/snapshot
-storage respectively. All are
+Migrations 4–9 add engagement tables, session controls, the job/delivery
+ledger, skills/mastery/audit-chain storage, packages/sync/snapshot storage,
+and service keys/xAPI storage respectively. All are
 forward-only. Roll back by restoring the backup. Migration 7 backfills audit
 hashes in place; verify with `GET /api/v1/audit/verify` after upgrading.
 
@@ -141,9 +156,11 @@ reseed it to see the current sample data. Production data is migrated in place.
   SQLite database must remain single-writer.
 - PostgreSQL, tenant context, delegated administration and shared quota storage
   are not yet implemented.
-- Browser-side offline caching (service worker, local queue UI) is not yet
-  implemented: v0.7.0 ships the server prerequisites — signed packages,
-  idempotent sync API, media signing key. SCORM, xAPI and LTI remain future.
+- The xAPI store is a lite subset (no attachments, forwarding, or full
+  conformance suite). SCORM and LTI remain future work.
+- Offline queue persists in localStorage (per browser profile, not synced
+  across devices) and replays on reconnect; there is no background-sync
+  guarantee while the tab is closed beyond the stored queue itself.
 - Package import does not embed media binaries: video lessons whose media is
   not already present (by checksum) import unattached for the author to
   re-upload. Imported courses always land as drafts.
