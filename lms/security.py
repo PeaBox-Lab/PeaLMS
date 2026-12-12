@@ -53,7 +53,7 @@ SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
         "img-src 'self' data: https:; media-src 'self'; "
-        "frame-src https://www.youtube-nocookie.com https://www.youtube.com; "
+        "frame-src https://www.youtube-nocookie.com; "
         "connect-src 'self'; font-src 'self'; "
         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
         "form-action 'self'"

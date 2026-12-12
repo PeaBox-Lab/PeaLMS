@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from lms import api, config, content, media, services
-from lms.db import connection, init_db, schema_version
+from lms.db import SCHEMA_VERSION, connection, init_db, schema_version
 from lms.security import security_headers
 from lms.seed import seed
 
@@ -28,7 +28,7 @@ class IsolatedContentDb(unittest.TestCase):
             "LMS_MEDIA_DIR": str(self.tmp / "media"),
             "LMS_DEMO_MODE": "true",
             "LMS_RATE_LIMIT_PER_MINUTE": "0",
-            "LMS_SESSION_SECRET": "test-secret-not-for-production",
+            "LMS_SESSION_SECRET": "test-secret-not-for-production-0123456789",
             "LMS_SEED_ON_START": "true",
         })
         config.reset_settings()
@@ -47,8 +47,8 @@ class IsolatedContentDb(unittest.TestCase):
 
 
 class ContentSchemaTests(IsolatedContentDb):
-    def test_schema_version_is_six(self):
-        self.assertEqual(schema_version(), 6)
+    def test_schema_version_is_current(self):
+        self.assertEqual(schema_version(), SCHEMA_VERSION)
 
     def test_seeded_catalog_has_curriculum(self):
         courses = content.list_courses("E1003")
@@ -173,12 +173,14 @@ class AuthoringTests(IsolatedContentDb):
         youtube = content.create_lesson(module["id"], {
             "title": "Watch this", "lesson_type": "youtube",
             "content": "https://youtu.be/aqz-KE-bpKQ",
+            "transcript": "Transcript for the video lesson.",
         }, "E1004")
         self.assertEqual(youtube["youtube_id"], "aqz-KE-bpKQ")
 
         video = media.store("clip.mp4", "video/mp4", MP4, "E1004")
         uploaded = content.create_lesson(module["id"], {
             "title": "Uploaded", "lesson_type": "video", "media_id": video["id"],
+            "transcript": "Transcript for the uploaded video.",
         }, "E1004")
         self.assertTrue(uploaded["stream_url"].startswith("/media/"))
 

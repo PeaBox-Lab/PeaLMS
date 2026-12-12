@@ -155,25 +155,32 @@ def file_path(item: dict) -> Path:
     return target
 
 
-def _signature(media_id: int, expires: int) -> str:
-    secret = get_settings().session_secret.encode()
-    return hmac.new(secret, f"{media_id}:{expires}".encode(), hashlib.sha256).hexdigest()
+def _signature(media_id: int, expires: int, actor: str = "") -> str:
+    # v0.7.0: dedicated media key (settings.media_key) and actor binding.
+    # The actor is covered by the signature; see server._serve_media for how
+    # a presented bearer identity is checked against it.
+    key = get_settings().media_key.encode()
+    payload = f"{int(media_id)}:{actor or ''}:{int(expires)}"
+    return hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()
 
 
-def url_for(media_id, ttl: int = DEFAULT_TTL) -> str:
+def url_for(media_id, ttl: int = DEFAULT_TTL, actor: str | None = None) -> str:
     expires = int(time.time()) + int(ttl)
-    query = urlencode({"exp": expires, "sig": _signature(int(media_id), expires)})
-    return f"/media/{int(media_id)}?{query}"
+    actor = str(actor or "").strip()
+    params = {"exp": expires, "sig": _signature(int(media_id), expires, actor)}
+    if actor:
+        params["actor"] = actor
+    return f"/media/{int(media_id)}?{urlencode(params)}"
 
 
-def verify(media_id, expires, signature) -> bool:
+def verify(media_id, expires, signature, actor: str = "") -> bool:
     try:
         expires = int(expires)
     except (TypeError, ValueError):
         return False
     if expires < int(time.time()):
         return False
-    expected = _signature(int(media_id), expires)
+    expected = _signature(int(media_id), expires, str(actor or ""))
     return hmac.compare_digest(str(signature or ""), expected)
 
 

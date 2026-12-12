@@ -1,10 +1,64 @@
-# PeaLMS v0.5.0 Release Notes
+# PeaLMS v0.7.0 Release Notes
 
 ## Release theme
 
-Make the v0.4.0 LMS safe to pilot with real people data: trusted identity from
-an authenticating proxy, durable background work, auditable delivery attempts,
-and no new runtime dependency.
+Lay the offline groundwork safely: signed course packages you can verify and
+re-import, an idempotent sync ledger for disconnected learners, replayable
+quiz evidence, and media links bound to the user they were minted for.
+
+## v0.7.0 highlights
+
+- **Signed course packages.** Export any course as a declarative JSON package
+  (manifest + content hash + HMAC). Import lands as a draft, never overwrites
+  an existing course, and re-importing the same package is a no-op. Media is
+  referenced by checksum and re-linked when the file already exists.
+- **Offline sync ledger.** Clients queue progress/quiz events with generated
+  IDs and replay them on reconnect; each event applies exactly once and
+  retries return the stored result instead of double-recording attempts.
+- **Replayable evidence.** Every quiz attempt snapshots the questions as
+  answered, and the gradebook export pairs per-learner grades with the
+  audit chain head + verification verdict.
+- **Bound media links.** A dedicated `LMS_MEDIA_SIGNING_SECRET` (with
+  session-secret fallback) signs media URLs bound to the issuing user;
+  presenting another user's session is rejected. Anonymous `<img>`/`<video>`
+  loads still rely on the short-lived signature — leaked links remain
+  bearer capabilities until expiry (documented residual risk).
+- **Schema v8.** `course_packages`, `sync_events`, attempt client IDs and
+  snapshots. 195 tests.
+
+## Earlier releases
+
+### v0.6.0
+
+Skills/mastery, accessibility gate, hash-chained audit, audit-fix pass
+(`docs/AUDIT.md`).
+
+## v0.6.0 highlights
+
+- **Skills evidence.** Courses map to skills with target levels; completing a
+  course awards that level (never downgrading a human assessment). Gap
+  analysis shows current → target with the recommended next course, and teams
+  get aggregated gaps for coaching — no productivity scoring anywhere.
+- **Spaced retrieval.** Every quiz attempt schedules the next review
+  (3/7/21/60/120-day ladder; failures reset to tomorrow). Due reviews appear
+  in the Skills view.
+- **Accessibility gate.** A course cannot transition to published while a
+  video/YouTube lesson lacks a transcript or alternative text, or a thumbnail
+  lacks alt text. Transcripts render inside the lesson player.
+- **Tamper-evident audit.** Every audit entry now carries SHA-256
+  `prev_hash`/`entry_hash`; `/audit/verify` recomputes the chain and
+  `/audit/export` produces signed-off evidence. Existing rows were backfilled
+  by migration 7.
+- **Audit fixes.** Cohort negative operators, stale-job reclaim with lease
+  fencing, atomic notification claiming with permanent-failure dead-lettering,
+  persisted proxy nonces, ≥32-character secret enforcement, fail-closed demo
+  minting (and a hard warning: never run demo mode behind a proxy), enrolment
+  guards on progress/quiz evidence, draft-course assignment guard, next-cycle
+  policy application, HRIS privileged-role preservation, bounded extensions,
+  external-video rejection, and a frontend focus/contrast/routing pass.
+- **Schema v7.** Skills/review tables, lesson `alt_text`/`transcript`, course
+  `thumbnail_alt_text`, audit hash columns, `proxy_nonces`, notification
+  `claimed_at`. 173 tests.
 
 ## v0.4.0 highlights
 
@@ -65,11 +119,13 @@ gating and passive-video-only learning.
 2. Run `python -m lms.server --migrate-only`.
 3. Start the application normally.
 
-Migrations 4, 5 and 6 add engagement tables, session controls, and the job and
-delivery ledger respectively. All are forward-only. Roll back by restoring the
-backup.
+Migrations 4–8 add engagement tables, session controls, the job/delivery
+ledger, skills/mastery/audit-chain storage, and packages/sync/snapshot
+storage respectively. All are
+forward-only. Roll back by restoring the backup. Migration 7 backfills audit
+hashes in place; verify with `GET /api/v1/audit/verify` after upgrading.
 
-If you used a demo database from v0.3.0 or v0.4.0, delete it and let v0.5.0
+If you used a demo database from an older release, delete it and let v0.6.0
 reseed it to see the current sample data. Production data is migrated in place.
 
 ## Known limitations
@@ -85,9 +141,18 @@ reseed it to see the current sample data. Production data is migrated in place.
   SQLite database must remain single-writer.
 - PostgreSQL, tenant context, delegated administration and shared quota storage
   are not yet implemented.
-- Offline course packs, SCORM, xAPI and LTI are not yet implemented.
-- The browser UI has been checked manually but has not had an independent
-  screen-reader audit or formal WCAG 2.2 AA conformance testing.
+- Browser-side offline caching (service worker, local queue UI) is not yet
+  implemented: v0.7.0 ships the server prerequisites — signed packages,
+  idempotent sync API, media signing key. SCORM, xAPI and LTI remain future.
+- Package import does not embed media binaries: video lessons whose media is
+  not already present (by checksum) import unattached for the author to
+  re-upload. Imported courses always land as drafts.
+- Signed media links presented *without* any session remain bearer
+  capabilities until expiry (required for plain `<img>`/`<video>` loads);
+  actor binding is enforced whenever a session is presented.
+- `LMS_DEMO_MODE=true` must never be placed behind a reverse proxy (audit H3).
+- The browser UI has had measured contrast/focus fixes and manual checks, but
+  no independent screen-reader audit or formal WCAG 2.2 AA conformance testing.
 
 ## Upgrade policy
 

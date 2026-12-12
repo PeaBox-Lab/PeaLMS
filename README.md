@@ -1,4 +1,4 @@
-# PeaLMS v0.5.0
+# PeaLMS v0.7.0
 
 A dependency-free corporate learning management system that is deliberately
 Moodle-like in capability and stricter than Moodle by construction: one SQLite
@@ -9,7 +9,14 @@ v0.2.0 established enterprise controls. v0.3.0 added real learning content.
 v0.4.0 added the engagement layer: cohorts, learning paths, gradebook,
 verifiable credentials and discussions. v0.5.0 adds the enterprise pilot
 foundation: signed proxy identity, a durable job worker, SMTP delivery with a
-dead-letter trail, and an operations view.
+dead-letter trail, and an operations view. v0.6.0 adds skills and mastery
+(taxonomy, evidence-derived proficiency, gap analysis, spaced retrieval), an
+author-time accessibility publish gate, a hash-chained audit log, and a full
+audit-fix pass detailed in `docs/AUDIT.md`. v0.7.0 adds the offline
+prerequisites: a dedicated media signing key with actor-bound media URLs,
+signed declarative course packages with idempotent import, an idempotent
+sync ledger for offline clients, quiz-attempt snapshots, and a
+hash-chained gradebook evidence export.
 
 ## What works
 
@@ -41,6 +48,29 @@ dead-letter trail, and an operations view.
 - Course discussions with threaded replies, pinning, closing and moderation.
 - Role-native home views: learner, instructor, manager, admin and auditor.
 
+### Skills and mastery (v0.6.0)
+- Skills taxonomy with course-to-skill mapping and target proficiency levels.
+- Proficiency derives from evidence: completing a mapped course raises the
+  level (never lowers an assessed level); manual assessments record provenance.
+- Explainable gap analysis per learner with recommended next courses, and
+  team-level gap aggregation for manager coaching conversations.
+- Spaced retrieval: quiz attempts schedule reviews on a 3/7/21/60/120-day
+  ladder with a due-reviews queue.
+- Author-time accessibility gate: publishing a course is blocked until media
+  lessons carry a transcript/alternative text and thumbnails carry alt text.
+
+### Course packages and offline sync (v0.7.0)
+- Signed, declarative course packages (JSON manifest + content hash + HMAC):
+  export any course, import it as a draft elsewhere. Imports never overwrite
+  an existing course and re-importing the same package is a no-op.
+- Idempotent sync ledger: offline clients replay queued progress/quiz events
+  with client-generated IDs; each event applies at most once and retries
+  return the stored result. Quiz attempts carry client IDs and question
+  snapshots, so evidence stays replayable after later question edits.
+- Dedicated media signing key (`LMS_MEDIA_SIGNING_SECRET`, falls back to the
+  session secret) and actor-bound media URLs: a signed link minted for one
+  user is rejected when presented with another user's session.
+
 ### Notifications
 - Durable outbox with templates for assignment, due-soon, overdue,
   completion (learner and manager), recertification and exemption.
@@ -52,8 +82,9 @@ dead-letter trail, and an operations view.
 - Organization, team and personal dashboards.
 - Compliance by department and CSV export scoped to the caller's permissions;
   formula-like cell values are neutralised.
-- Hash-chained-style audit history for every material action, with cycle
-  context and request ids.
+- SHA-256 hash-chained audit history for every material action (`prev_hash` /
+  `entry_hash`, verifiable via `/audit/verify`, exportable via `/audit/export`),
+  with cycle context and request ids.
 
 ### HRIS integration
 - CSV dry run and guarded application; the reviewed snapshot is invalidated if
@@ -64,7 +95,7 @@ dead-letter trail, and an operations view.
   policy reassessment.
 
 ### Platform
-- Versioned schema migrations through v6, including adoption of v0.1.0
+- Versioned schema migrations through v8, including adoption of v0.1.0
   databases.
 - HMAC session tokens bound to browser fingerprint, with revocation and
   server-side epoch rotation.
@@ -148,6 +179,7 @@ python -m lms.worker --poll-seconds 30       # long-running worker
 | `LMS_PROXY_DEFAULT_ROLE` | `learner` | Role when no group maps to a role |
 | `LMS_PROXY_CLOCK_SKEW_SECONDS` | `300` | Allowed assertion clock skew |
 | `LMS_PROXY_NONCE_TTL_SECONDS` | `300` | Replay cache lifetime |
+| `LMS_MEDIA_SIGNING_SECRET` | session secret | Dedicated media/pack signing key (≥32 chars when set) |
 | `LMS_SMTP_HOST` | empty | SMTP host; enables email delivery with `LMS_SMTP_FROM` |
 | `LMS_SMTP_PORT` | `25` | SMTP port |
 | `LMS_SMTP_STARTTLS` | `false` | Issue STARTTLS before authentication |
@@ -175,6 +207,11 @@ field in the assertion is ignored. Example group map:
 ```text
 LMS_PROXY_ROLE_GROUPS=admins=learning_admin,trainers=instructor,managers=manager
 ```
+
+`LMS_SESSION_SECRET` and `LMS_PROXY_SECRET`, when set, must be at least 32
+characters. **Never enable `LMS_DEMO_MODE=true` behind a reverse proxy**: demo
+minting trusts the TCP peer as loopback, so every proxied client would be able
+to impersonate any role. See `docs/AUDIT.md` (H3) and `docs/SECURITY.md`.
 
 | Role | User | What to look at |
 |---|---|---|
@@ -204,9 +241,8 @@ GET    /api/v1/employees/{id}
 GET    /api/v1/courses?active_only=
 POST   /api/v1/courses
 GET    /api/v1/courses/{code}
-GET    /api/v1/courses/{code}/modules
-POST   /api/v1/modules
-POST   /api/v1/lessons
+POST   /api/v1/courses/{code}/modules
+POST   /api/v1/modules/{id}/lessons
 GET    /api/v1/lessons/{id}/quiz
 POST   /api/v1/lessons/{id}/quiz/attempt
 POST   /api/v1/media                       (raw binary upload)
@@ -237,6 +273,24 @@ POST   /api/v1/jobs
 GET    /api/v1/jobs/{id}
 POST   /api/v1/jobs/{id}/retry
 GET    /api/v1/outbox
+GET    /api/v1/skills
+POST   /api/v1/skills
+GET    /api/v1/courses/{code}/skills
+POST   /api/v1/courses/{code}/skills
+GET    /api/v1/employees/{id}/skills
+POST   /api/v1/employees/{id}/skills
+GET    /api/v1/skills/gaps?employee_id=
+GET    /api/v1/skills/team-gaps
+GET    /api/v1/review-queue?employee_id=
+GET    /api/v1/courses/{code}/accessibility
+GET    /api/v1/audit/verify
+GET    /api/v1/audit/export
+GET    /api/v1/courses/{code}/package
+POST   /api/v1/packages/import
+POST   /api/v1/packages/verify
+POST   /api/v1/sync/events
+POST   /api/v1/sync/batch
+GET    /api/v1/reports/gradebook-export
 GET    /api/v1/reports/compliance.csv
 GET    /api/v1/audit?event_type=&actor=&limit=&offset=
 POST   /api/v1/hris/analyze
@@ -262,10 +316,14 @@ causing a mass suspension.
 python -m unittest discover -s tests -v
 ```
 
-The 138 tests cover migrations, organization scoping, the assignment lifecycle,
+The 195 tests cover migrations, organization scoping, the assignment lifecycle,
 content and quizzes, cohorts, paths, gradebook, credentials, discussions,
 notifications, reporting, API permissions, session revocation, media validation,
-the HTTP transport, proxy identity, durable jobs and outbox delivery.
+the HTTP transport, proxy identity, durable jobs and outbox delivery, skills
+and gap analysis, spaced retrieval, the accessibility gate, the hash-chained
+audit log, the v0.6.0 audit-fix regressions, course packages, the sync ledger,
+attempt snapshots, actor-bound media signing and the gradebook export.
+See `docs/AUDIT.md`.
 
 ## Project layout
 
@@ -282,6 +340,9 @@ the HTTP transport, proxy identity, durable jobs and outbox delivery.
 - `lms/media.py` — streaming uploads, validation and signed URLs.
 - `lms/notifications.py` — templates, outbox, inbox and delivery.
 - `lms/identity.py` — signed proxy identity and server-side role mapping.
+- `lms/skills.py` — skills taxonomy, proficiency evidence, gap analysis.
+- `lms/packages.py` — signed declarative course package export/import/verify.
+- `lms/syncing.py` — idempotent offline-sync event ledger.
 - `lms/jobs.py` — durable job ledger, claims, retries and worker dispatch.
 - `lms/worker.py` — CLI entry point for scheduled job processing.
 - `lms/email.py` — optional SMTP transport for the notification outbox.

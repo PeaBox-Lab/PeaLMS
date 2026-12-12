@@ -160,9 +160,17 @@ def apply(csv_text, filename='employee_extract.csv', mode='full', actor='integra
                 cols = ','.join(EMPLOYEE_FIELDS); marks=','.join('?' for _ in EMPLOYEE_FIELDS)
                 conn.execute(f"INSERT INTO employees({cols}) VALUES({marks})", [emp[f] for f in EMPLOYEE_FIELDS])
                 event = 'EmployeeCreated'
-            # HRIS is authoritative for derived roles: clear stale manager and
-            # instructor grants, including ones created by an older seed/import.
-            conn.execute("DELETE FROM employee_roles WHERE employee_id=? AND role!='learner'", (emp['employee_id'],))
+            # HRIS is authoritative for *derived* roles (manager/instructor):
+            # clear stale grants of those (including older seed/import ones)
+            # before re-deriving. Privileged grants (learning_admin,
+            # compliance_officer, auditor, platform_admin) made outside HRIS
+            # (assigned_by != 'hris') are preserved; HRIS-issued privileged
+            # grants are never minted by _derived_roles. Audit fix, v0.6.0.
+            conn.execute(
+                "DELETE FROM employee_roles WHERE employee_id=? AND role!='learner' "
+                "AND NOT (assigned_by!='hris' AND role IN "
+                "('platform_admin','learning_admin','compliance_officer','auditor'))",
+                (emp['employee_id'],))
             for role, scope in _derived_roles(emp, analysis['normalized'], manager_ids):
                 conn.execute("INSERT OR IGNORE INTO employee_roles(employee_id,role,scope,assigned_by) VALUES(?,?,?,'hris')", (emp['employee_id'],role,scope))
             record(event, actor, 'employee', emp['employee_id'], {'import_job_id':job_id}, conn=conn)

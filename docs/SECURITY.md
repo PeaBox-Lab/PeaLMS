@@ -13,11 +13,19 @@
   invalidates all tokens.
 - Demo sessions are restricted to loopback clients and are disabled in the
   shipped Docker stack; demo impersonation is never a production identity.
+  Minting fails closed when no remote address is reported and requires a
+  known employee actor (or `demo-admin`). **Never enable demo mode behind a
+  reverse proxy**: the TCP peer would be the proxy, so every proxied client
+  looks loopback and could impersonate any role (audit H3).
 - Proxy mode accepts only short HMAC-signed assertions from configured trusted
   proxy networks. Assertions must carry a known subject, fresh `iat`/`exp` within
   the configured skew and a replay nonce; roles are derived from a server-side
   group map. A `role` or `groups` field supplied by a browser is never trusted,
-  and demo impersonation controls are hidden in proxy mode.
+  and demo impersonation controls are hidden in proxy mode. Replay nonces are
+  persisted in the database (v0.6.0), so protection survives restarts and
+  multiple processes sharing one database. Trusted-proxy CIDRs are validated
+  at startup; explicit `LMS_SESSION_SECRET`/`LMS_PROXY_SECRET` values must be
+  at least 32 characters.
 - Learner completion is bound to the signed employee identity; privileged
   completion requires a server-validated role. Learners cannot self-report
   scores or skip required lessons.
@@ -46,11 +54,28 @@
 - Badge criteria are validated against known courses and paths; verification
   codes are unguessable and resolve to a signed award record without exposing
   the recipient's work email.
-- Discussion posting requires course access; moderators alone may delete threads.
+- Discussion posting requires course access (exempted assignments no longer
+  grant it); authors or staff with `manage_content` may edit/delete posts and
+  threads.
+- Lesson progress and quiz attempts require an enrolment (or a privileged
+  recorder); evidence is scoped to the current assignment cycle in the
+  gradebook. Prerequisite courses are enforced at self-enrolment.
+- Quiz attempts snapshot the questions as answered and accept client IDs;
+  the sync ledger applies each client event at most once (retries return the
+  stored result, cross-employee event-ID reuse is rejected). Course packages
+  are HMAC-signed over a canonical manifest, verify before import, land as
+  drafts, and never overwrite an existing course.
+- The audit log is SHA-256 hash-chained (`prev_hash`/`entry_hash`); tampering
+  with any stored entry breaks `/audit/verify`. Unscored completions on
+  courses with a passing score are flagged `score_override` in the audit event.
 - Durable jobs are claimed atomically, retry with backoff and retain terminal
-  failures with event history. Notification delivery attempts are recorded
+  failures with event history. Jobs left `running` by a crashed worker are
+  reclaimed when their lease expires, and completion/failure are fenced to
+  the claiming worker. Notification delivery is atomically claimed
+  (`queued → sending`, stale claims reclaimed); attempts are recorded
   separately; after the retry budget the notification is dead-lettered but the
-  in-app record is preserved.
+  in-app record is preserved. Permanent transport failures dead-letter on the
+  first attempt.
 
 ### Transport and browser
 - Strict Content Security Policy: `default-src 'self'`, `script-src 'self'`,
@@ -67,10 +92,23 @@
   for the declared lesson duration (at least fifteen minutes) and refreshed by
   the client before expiry. Byte ranges are validated, and unsatisfiable ranges
   return 416 rather than leaking partial content.
+- Media signatures use a dedicated signing key (`LMS_MEDIA_SIGNING_SECRET`,
+  falling back to the session secret) and bind the issuing actor: presenting
+  another user's session with someone else's link is rejected. Anonymous
+  loads (plain `<img>`/`<video>`) cannot present a session, so a leaked
+  unexpired link remains a bearer capability — keep TTLs short for sensitive
+  media.
 - Per-client/identity sliding-window rate limiting, including proxy identities;
-  static-path traversal protection; request ids and structured JSON access logs.
+  static-path traversal protection; request ids and structured JSON access logs
+  (certificate verification codes redacted). Upload authorization runs before
+  the body is spooled to disk, and sockets time out after 60 seconds.
 - `/api/v1/meta` exposes the active identity and transport mode so the client can
-  avoid presenting demo-only controls in federated deployments.
+  avoid presenting demo-only controls in federated deployments (`demo_mode`
+  plus `auth_mode`).
+- `X-Forwarded-Proto` is honoured only from configured trusted proxies (HSTS);
+  response `Server` headers do not disclose the Python version.
+- Publishing a course runs the accessibility gate (transcript/alternative
+  text for media lessons, alt text for thumbnails).
 - HTML escaping before displaying returned values; CSV exports neutralise
   formula-injection prefixes.
 - Session switches cancel in-flight view and import work so stale identities

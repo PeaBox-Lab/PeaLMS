@@ -2,11 +2,12 @@
 
 ## Release architecture
 
-v0.5.0 remains deliberately dependency-light: a Python standard-library HTTP
+v0.7.0 remains deliberately dependency-light: a Python standard-library HTTP
 service, SQLite transactional store, and a static HTML/CSS/JavaScript client.
-Configuration, identity, transport, routing, content, engagement, media,
-notifications, jobs and reporting have explicit boundaries, and the schema is
-versioned through v6.
+Configuration, identity, transport, routing, content, engagement, skills,
+media, notifications, jobs, packages, sync and reporting have explicit
+boundaries, and the schema is versioned through v8. See `docs/AUDIT.md` for
+the v0.6.0 review that produced the v0.6.0 release.
 
 ```
 browser (CSP-safe vanilla JS)     trusted proxy (OIDC/SAML terminator)
@@ -26,7 +27,10 @@ lms/api.py           versioned routes, permission checks, error mapping
         ├── lms/notifications.py outbox, templates, inbox, delivery
         ├── lms/jobs.py          durable job ledger, claims, retries, events
         ├── lms/email.py         optional SMTP transport
-        └── lms/reports.py       compliance export
+        ├── lms/skills.py        taxonomy, proficiency evidence, gap analysis
+        ├── lms/packages.py      signed course package export/import/verify
+        ├── lms/syncing.py       idempotent offline-sync ledger
+        └── lms/reports.py       compliance + gradebook evidence export
         │
         ▼
 lms/db.py  →  SQLite  ←  lms/migrations.py
@@ -42,8 +46,12 @@ Cross-cutting modules:
   server-side group-to-role mapping.
 - `lms/permissions.py` — role → permission catalogue.
 - `lms/security.py` — rate limiter, security headers, structured access logs.
-- `lms/audit.py` — transactional audit event writer.
+- `lms/audit.py` — transactional audit event writer with SHA-256 hash chain
+  and verification/export (`verify_chain`).
 - `lms/content.py` and `lms/engagement.py` — learning and engagement domains.
+- `lms/skills.py` — skills taxonomy, proficiency evidence and gap analysis.
+- `lms/packages.py` — canonical signed manifests, idempotent import as draft.
+- `lms/syncing.py` — client-event idempotency ledger for offline replay.
 
 ## Request lifecycle
 
@@ -78,6 +86,16 @@ Core entities:
 - `cohorts`, `cohort_members`, `learning_paths`, `learning_path_courses` —
   grouping and sequencing.
 - `badges`, `badge_awards` — criteria and verifiable credentials.
+- `skills`, `course_skills`, `employee_skills` — taxonomy, course targets and
+  evidence-derived proficiency (completion awards never downgrade assessments).
+- `review_schedules` — spaced-retrieval state per employee and quiz lesson.
+- `lessons.alt_text`/`transcript`, `courses.thumbnail_alt_text` — publish-gate inputs.
+- `proxy_nonces` — persisted replay protection for proxy assertions.
+- `course_packages` — imported package ledger (content hash is the idempotency key).
+- `sync_events` — applied offline events and their stored results.
+- `quiz_attempts.client_attempt_id` / `question_snapshot_json` — idempotent,
+  replayable attempt evidence bound to the questions as answered.
+- `audit_events.prev_hash`/`entry_hash` — SHA-256 hash chain (genesis backfilled).
 - `discussions`, `discussion_posts` — threaded course conversations.
 - `notifications` — durable outbox and inbox, with retry and dead-letter metadata.
 - `notification_deliveries` — per-attempt transport evidence.
@@ -163,14 +181,18 @@ separate step (`deliver`) so a transport failure cannot roll back a business
 operation. Sweeps deduplicate per assignment cycle by checking
 `(template, entity_id)`.
 
-From v0.5.0, sweeps enqueue a durable job instead of running inline. `jobs.claim`
-uses `BEGIN IMMEDIATE` so several workers can share a single-writer SQLite
-database. Failures requeue with exponential backoff; terminal failures remain as
-`failed` jobs with events. Outbox delivery uses SMTP when configured, otherwise a
-structured log transport. Each attempt is recorded in `notification_deliveries`;
-after `LMS_SMTP_MAX_ATTEMPTS` the notification is marked `dead` while the in-app
-record is retained. The operations view reads this evidence without exposing
-secrets or recipient email addresses.
+From v0.5.0, sweeps enqueue a durable job instead of running inline (the
+`--sweep-notifications` CLI flag remains as a legacy immediate path).
+`jobs.claim` uses `BEGIN IMMEDIATE` so several workers can share a
+single-writer SQLite database; expired `running` leases are reclaimed
+(v0.6.0) and completion is fenced to the claiming worker. Failures requeue
+with exponential backoff; terminal failures remain as `failed` jobs with
+events. Outbox delivery atomically claims rows (`queued → sending`, stale
+claims reclaimed) and uses SMTP when configured, otherwise a structured log
+transport. Each attempt is recorded in `notification_deliveries`; permanent
+failures dead-letter immediately and transient failures after
+`LMS_SMTP_MAX_ATTEMPTS`, while the in-app record is retained. The operations
+view reads this evidence without exposing secrets or recipient email addresses.
 
 ## Security posture
 
@@ -234,7 +256,8 @@ warnings or row errors respectively.
 1. Full federated identity, cookie hardening and shared rate-limit infrastructure.
 2. PostgreSQL repositories and tenant context on every query.
 3. Delegated administration with scoped grants and cross-tenant access tests.
-4. Transactional outbox to an event bus and signed webhooks.
-5. Declarative course packages and offline signed sync.
+4. Browser offline client (service worker, local queue) on the v0.7.0
+   server primitives; package update semantics and embedded media transfer.
+5. Transactional outbox to an event bus and signed webhooks.
 6. Permission-aware search and governed analytics.
 7. Formal SLOs, backups, restore exercises and disaster recovery.

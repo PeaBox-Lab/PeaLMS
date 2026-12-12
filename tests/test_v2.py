@@ -58,7 +58,7 @@ class IsolatedDb(unittest.TestCase):
         os.environ["LMS_DATA_DIR"] = str(self.tmp)
         os.environ["LMS_DEMO_MODE"] = "true"
         os.environ["LMS_RATE_LIMIT_PER_MINUTE"] = "0"
-        os.environ["LMS_SESSION_SECRET"] = "test-secret-not-for-production"
+        os.environ["LMS_SESSION_SECRET"] = "test-secret-not-for-production-0123456789"
         os.environ["LMS_SEED_ON_START"] = "true"
         config.reset_settings()
         init_db()
@@ -88,7 +88,7 @@ class MigrationTests(IsolatedDb):
             conn.execute(statement)
         conn.commit()
         applied = migrate(conn)
-        self.assertEqual(applied, [2, 3, 4, 5, 6])
+        self.assertEqual(applied, list(range(2, SCHEMA_VERSION + 1)))
         columns = {row[1] for row in conn.execute("PRAGMA table_info(assignments)")}
         self.assertIn("cycle", columns)
         self.assertIn("recert_due_date", columns)
@@ -277,8 +277,10 @@ class HrisWarningTests(IsolatedDb):
 
 
 class ApiPermissionTests(IsolatedDb):
-    def _call(self, method, path, body=None, identity=None, query=None):
-        return api.handle(method, path, query or {}, body or {}, identity)
+    def _call(self, method, path, body=None, identity=None, query=None,
+              remote="127.0.0.1"):
+        return api.handle(method, path, query or {}, body or {}, identity,
+                          remote=remote)
 
     def test_unauthenticated_read_is_rejected(self):
         result = self._call("GET", "/api/v1/dashboard")

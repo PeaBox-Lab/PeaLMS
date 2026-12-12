@@ -542,6 +542,140 @@ MIGRATIONS: tuple[Migration, ...] = (
             "ON notifications(status, next_attempt_at)",
         ),
     ),
+    Migration(
+        7,
+        "skills_mastery_and_evidence",
+        (
+            # Skills taxonomy and learning-to-skill mapping (v0.6.0).
+            """
+            CREATE TABLE IF NOT EXISTS skills (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              code TEXT NOT NULL UNIQUE,
+              name TEXT NOT NULL,
+              description TEXT NOT NULL DEFAULT '',
+              category TEXT NOT NULL DEFAULT '',
+              active INTEGER NOT NULL DEFAULT 1,
+              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS course_skills (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              course_code TEXT NOT NULL,
+              skill_id INTEGER NOT NULL,
+              target_level INTEGER NOT NULL DEFAULT 1,
+              weight REAL NOT NULL DEFAULT 1,
+              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              UNIQUE(course_code, skill_id),
+              FOREIGN KEY(course_code) REFERENCES courses(course_code) ON DELETE CASCADE,
+              FOREIGN KEY(skill_id) REFERENCES skills(id) ON DELETE CASCADE
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS employee_skills (
+              employee_id TEXT NOT NULL,
+              skill_id INTEGER NOT NULL,
+              level INTEGER NOT NULL DEFAULT 0,
+              source TEXT NOT NULL DEFAULT 'manual',
+              evidence TEXT NOT NULL DEFAULT '',
+              assessed_by TEXT,
+              updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY(employee_id, skill_id),
+              FOREIGN KEY(employee_id) REFERENCES employees(employee_id) ON DELETE CASCADE,
+              FOREIGN KEY(skill_id) REFERENCES skills(id) ON DELETE CASCADE
+            )
+            """,
+            # Spaced retrieval: one schedule per employee and quiz lesson.
+            """
+            CREATE TABLE IF NOT EXISTS review_schedules (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              employee_id TEXT NOT NULL,
+              lesson_id INTEGER NOT NULL,
+              course_code TEXT NOT NULL,
+              repetitions INTEGER NOT NULL DEFAULT 0,
+              interval_days INTEGER NOT NULL DEFAULT 3,
+              last_score REAL,
+              due_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              UNIQUE(employee_id, lesson_id),
+              FOREIGN KEY(employee_id) REFERENCES employees(employee_id) ON DELETE CASCADE,
+              FOREIGN KEY(lesson_id) REFERENCES lessons(id) ON DELETE CASCADE,
+              FOREIGN KEY(course_code) REFERENCES courses(course_code) ON DELETE CASCADE
+            )
+            """,
+            # Atomic outbox claiming (audit fix): rows move queued -> sending
+            # under BEGIN IMMEDIATE; stale 'sending' claims are reclaimed.
+            "ALTER TABLE notifications ADD COLUMN claimed_at TEXT",
+            # Author-time accessibility metadata (publish gate inputs).
+            "ALTER TABLE lessons ADD COLUMN alt_text TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE lessons ADD COLUMN transcript TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE courses ADD COLUMN thumbnail_alt_text TEXT NOT NULL DEFAULT ''",
+            # Hash-chained audit evidence. Existing rows are backfilled by
+            # migrate() in id order before this version is recorded.
+            "ALTER TABLE audit_events ADD COLUMN prev_hash TEXT",
+            "ALTER TABLE audit_events ADD COLUMN entry_hash TEXT",
+            # Persisted proxy replay nonces survive restarts and multi-process
+            # pilots; the in-memory cache is only a fallback.
+            """
+            CREATE TABLE IF NOT EXISTS proxy_nonces (
+              nonce TEXT PRIMARY KEY,
+              expires_at INTEGER NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_skills_active ON skills(active, category, name)",
+            "CREATE INDEX IF NOT EXISTS idx_course_skills_course "
+            "ON course_skills(course_code, skill_id)",
+            "CREATE INDEX IF NOT EXISTS idx_employee_skills_employee "
+            "ON employee_skills(employee_id, skill_id)",
+            "CREATE INDEX IF NOT EXISTS idx_reviews_due "
+            "ON review_schedules(employee_id, due_at)",
+            "CREATE INDEX IF NOT EXISTS idx_proxy_nonces_expires "
+            "ON proxy_nonces(expires_at)",
+        ),
+    ),
+    Migration(
+        8,
+        "packages_sync_and_snapshots",
+        (
+            # Declarative course packages (v0.7.0): content_hash is the
+            # idempotency anchor — re-importing the same package is a no-op.
+            """
+            CREATE TABLE IF NOT EXISTS course_packages (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              course_code TEXT NOT NULL,
+              package_id TEXT NOT NULL UNIQUE,
+              version TEXT NOT NULL DEFAULT '',
+              content_hash TEXT NOT NULL UNIQUE,
+              manifest_json TEXT NOT NULL DEFAULT '{}',
+              imported_by TEXT,
+              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """,
+            # Offline sync ledger: client_event_id makes retries safe.
+            """
+            CREATE TABLE IF NOT EXISTS sync_events (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              client_event_id TEXT NOT NULL UNIQUE,
+              employee_id TEXT NOT NULL,
+              event_type TEXT NOT NULL,
+              payload_json TEXT NOT NULL DEFAULT '{}',
+              result_json TEXT NOT NULL DEFAULT '{}',
+              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              FOREIGN KEY(employee_id) REFERENCES employees(employee_id) ON DELETE CASCADE
+            )
+            """,
+            # Replayable quiz evidence: snapshot the questions as answered.
+            "ALTER TABLE quiz_attempts ADD COLUMN client_attempt_id TEXT",
+            "ALTER TABLE quiz_attempts ADD COLUMN question_snapshot_json TEXT NOT NULL DEFAULT ''",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_client_id "
+            "ON quiz_attempts(client_attempt_id) WHERE client_attempt_id IS NOT NULL",
+            "CREATE INDEX IF NOT EXISTS idx_course_packages_course "
+            "ON course_packages(course_code, created_at)",
+            "CREATE INDEX IF NOT EXISTS idx_sync_events_employee "
+            "ON sync_events(employee_id, id)",
+        ),
+    ),
 )
 
 SCHEMA_VERSION = max(m.version for m in MIGRATIONS)
@@ -562,6 +696,31 @@ def applied_versions(conn: sqlite3.Connection) -> set[int]:
     if not _table_exists(conn, "schema_migrations"):
         return set()
     return {int(r[0]) for r in conn.execute("SELECT version FROM schema_migrations")}
+
+
+def _backfill_audit_chain(conn: sqlite3.Connection) -> None:
+    """Hash-chain pre-v0.6 audit rows in id order (inside the migration txn)."""
+    from .audit import GENESIS_HASH, entry_digest
+
+    prev = GENESIS_HASH
+    pending = conn.execute(
+        "SELECT id, event_type, actor, entity_type, entity_id, details_json, "
+        "correlation_id, entry_hash FROM audit_events ORDER BY id"
+    ).fetchall()
+    for item in pending:
+        if item["entry_hash"]:
+            prev = item["entry_hash"]
+            continue
+        digest = entry_digest(
+            prev, item["event_type"], item["actor"], item["entity_type"],
+            item["entity_id"], item["details_json"] or "{}",
+            item["correlation_id"] or "",
+        )
+        conn.execute(
+            "UPDATE audit_events SET prev_hash=?, entry_hash=? WHERE id=?",
+            (prev, digest, item["id"]),
+        )
+        prev = digest
 
 
 def migrate(conn: sqlite3.Connection) -> list[int]:
@@ -596,6 +755,8 @@ def migrate(conn: sqlite3.Connection) -> list[int]:
             conn.execute("BEGIN")
             for statement in migration.statements:
                 conn.execute(statement)
+            if migration.version == 7:
+                _backfill_audit_chain(conn)
             conn.execute(
                 "INSERT INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)",
                 (migration.version, migration.name, _now()),

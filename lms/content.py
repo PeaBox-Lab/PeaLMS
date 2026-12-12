@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
 from . import media, services
@@ -142,7 +142,7 @@ def _video_ttl(lesson) -> int:
     return max(900, minutes * 60 + 600)
 
 
-def _serialize_lesson(lesson, progress, conn) -> dict:
+def _serialize_lesson(lesson, progress, conn, actor=None) -> dict:
     item = dict(lesson)
     item["type"] = item.pop("lesson_type")
     item["is_required"] = bool(item.get("is_required"))
@@ -153,7 +153,7 @@ def _serialize_lesson(lesson, progress, conn) -> dict:
         item["youtube_id"] = item["content"]
     elif item["type"] == "video":
         item["stream_url"] = (
-            media.url_for(item["media_id"], ttl=_video_ttl(item))
+            media.url_for(item["media_id"], ttl=_video_ttl(item), actor=actor)
             if item.get("media_id") else item.get("content", "")
         )
     item["progress"] = progress
@@ -247,7 +247,8 @@ def get_course_detail(course_code, actor=None, *, include_unpublished=False):
                 (module["id"],),
             ).fetchall()
             module["lessons"] = [
-                _serialize_lesson(lesson, progress_map.get(lesson["id"]), conn)
+                _serialize_lesson(lesson, progress_map.get(lesson["id"]), conn,
+                                  actor=actor)
                 for lesson in lessons
             ]
             module["lesson_count"] = len(module["lessons"])
@@ -284,11 +285,66 @@ def create_course(data, actor="admin"):
     return get_course_detail(course["course_code"], actor=actor, include_unpublished=True)
 
 
+def _accessibility_issues(conn, course_code, thumbnail_alt_override=None,
+                          has_thumbnail_override=None):
+    """Author-time accessibility gate inputs (v0.6.0)."""
+    course = _course_or_raise(conn, course_code)
+    errors, warnings = [], []
+    thumbnail_alt = (course["thumbnail_alt_text"] if thumbnail_alt_override is None
+                     else thumbnail_alt_override)
+    has_thumbnail = (bool(course["thumbnail_media_id"] or course["thumbnail_url"])
+                     if has_thumbnail_override is None else has_thumbnail_override)
+    if has_thumbnail and not str(thumbnail_alt or "").strip():
+        errors.append({
+            "field": "thumbnail_alt_text", "lesson_id": None,
+            "message": "Course thumbnail needs alternative text",
+        })
+    lessons = conn.execute(
+        "SELECT * FROM lessons WHERE course_code=? ORDER BY position, id",
+        (course_code,),
+    ).fetchall()
+    for lesson in lessons:
+        if lesson["lesson_type"] in ("video", "youtube") and not (
+                str(lesson["transcript"] or "").strip()
+                or str(lesson["alt_text"] or "").strip()):
+            errors.append({
+                "field": "transcript", "lesson_id": int(lesson["id"]),
+                "message": f"Lesson '{lesson['title']}' needs a transcript or "
+                           "alternative text before publishing",
+            })
+        if lesson["lesson_type"] == "quiz":
+            total, explained = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN TRIM(explanation)<>'' "
+                "THEN 1 ELSE 0 END),0) FROM quiz_questions WHERE lesson_id=?",
+                (lesson["id"],),
+            ).fetchone()
+            if total == 0:
+                warnings.append({
+                    "field": "questions", "lesson_id": int(lesson["id"]),
+                    "message": f"Quiz '{lesson['title']}' has no questions yet",
+                })
+            elif explained < total:
+                warnings.append({
+                    "field": "explanation", "lesson_id": int(lesson["id"]),
+                    "message": f"Quiz '{lesson['title']}' has questions without "
+                               "explanations (shown after answering)",
+                })
+    return {"course_code": course_code, "status": course["status"],
+            "publishable": not errors, "errors": errors, "warnings": warnings}
+
+
+def accessibility_report(course_code):
+    with connection() as conn:
+        return _accessibility_issues(
+            conn, str(course_code).strip().upper())
+
+
 def update_course(course_code, data, actor="admin"):
     course_code = str(course_code).strip().upper()
     allowed = {
         "title", "description", "summary", "category", "level", "language",
-        "thumbnail_url", "thumbnail_media_id", "author", "objectives", "tags",
+        "thumbnail_url", "thumbnail_media_id", "thumbnail_alt_text", "author",
+        "objectives", "tags",
         "status", "prerequisite_codes", "duration_minutes", "mandatory",
         "version", "recertification_days", "passing_score", "content_url", "active",
     }
@@ -297,8 +353,16 @@ def update_course(course_code, data, actor="admin"):
         raise ValueError("No supported fields were supplied")
     if "title" in updates and not str(updates["title"]).strip():
         raise ValueError("title cannot be empty")
-    if "status" in updates and str(updates["status"]) not in COURSE_STATUSES:
-        raise ValueError(f"status must be one of: {', '.join(COURSE_STATUSES)}")
+    if "status" in updates:
+        updates["status"] = str(updates["status"]).strip().lower()
+        if updates["status"] not in COURSE_STATUSES:
+            raise ValueError(f"status must be one of: {', '.join(COURSE_STATUSES)}")
+    if "prerequisite_codes" in updates:
+        codes = [item.strip().upper() for item in
+                 str(updates["prerequisite_codes"]).split(",") if item.strip()]
+        if course_code in codes:
+            raise ValueError("A course cannot be its own prerequisite")
+        updates["prerequisite_codes"] = ",".join(codes)
     if "level" in updates and str(updates["level"]) not in LEVELS:
         raise ValueError(f"level must be one of: {', '.join(LEVELS)}")
     if "duration_minutes" in updates:
@@ -333,7 +397,35 @@ def update_course(course_code, data, actor="admin"):
     updates["updated_at"] = _now()
     updates["updated_by"] = actor
     with connection() as conn:
-        _course_or_raise(conn, course_code)
+        existing_course = _course_or_raise(conn, course_code)
+        if "prerequisite_codes" in updates:
+            for prerequisite in [item for item in
+                                 updates["prerequisite_codes"].split(",") if item]:
+                if not conn.execute(
+                    "SELECT 1 FROM courses WHERE course_code=?", (prerequisite,)
+                ).fetchone():
+                    raise ValueError(
+                        f"Unknown prerequisite course: {prerequisite}")
+        # Accessibility gate (v0.6.0): publishing is blocked until media
+        # lessons carry a transcript/alternative text and thumbnails carry
+        # alt text. Already-published courses are grandfathered until their
+        # next publish transition.
+        if updates.get("status") == "published" \
+                and existing_course["status"] != "published":
+            proposed_thumbnail = (
+                bool(updates.get("thumbnail_media_id") or updates.get("thumbnail_url"))
+                if ("thumbnail_media_id" in updates or "thumbnail_url" in updates)
+                else bool(existing_course["thumbnail_media_id"]
+                          or existing_course["thumbnail_url"]))
+            report = _accessibility_issues(
+                conn, course_code,
+                thumbnail_alt_override=updates.get(
+                    "thumbnail_alt_text", existing_course["thumbnail_alt_text"]),
+                has_thumbnail_override=proposed_thumbnail)
+            if report["errors"]:
+                raise ValueError(
+                    "Accessibility gate: "
+                    + "; ".join(item["message"] for item in report["errors"]))
         assignments = ", ".join(f"{key}=?" for key in updates)
         conn.execute(
             f"UPDATE courses SET {assignments} WHERE course_code=?",
@@ -435,17 +527,26 @@ def _prepare_lesson(data, lesson_type, existing=None):
             if not item or item["kind"] != "video":
                 raise ValueError("media_id must reference an uploaded video")
             content = ""
-        elif content:
-            content = _validate_url(content, "content")
         else:
-            raise ValueError("A video lesson needs an uploaded video or an https video URL")
+            # Audit fix (v0.6.0): external video URLs were accepted and then
+            # silently blocked by CSP media-src 'self', leaving unplayable
+            # lessons. Reject them at authoring time instead.
+            raise ValueError(
+                "A video lesson needs an uploaded video; external video URLs "
+                "are not supported")
     elif lesson_type == "text":
         if not content:
             raise ValueError("Text lessons need content")
         media_id = None
     elif lesson_type == "quiz":
         media_id = None
-    return content, media_id
+    alt_text = str(pick("alt_text", "") or "").strip()
+    transcript = str(pick("transcript", "") or "").strip()
+    if len(alt_text) > 500:
+        raise ValueError("alt_text must be at most 500 characters")
+    if len(transcript) > 20000:
+        raise ValueError("transcript must be at most 20000 characters")
+    return content, media_id, alt_text, transcript
 
 
 def create_lesson(module_id, data, actor="admin"):
@@ -462,7 +563,7 @@ def create_lesson(module_id, data, actor="admin"):
     pass_score = 70 if raw_score in (None, "") else float(raw_score)
     if not 0 <= pass_score <= 100:
         raise ValueError("quiz_pass_score must be between 0 and 100")
-    content, media_id = _prepare_lesson(data, lesson_type)
+    content, media_id, alt_text, transcript = _prepare_lesson(data, lesson_type)
     with connection() as conn:
         module = conn.execute(
             "SELECT * FROM course_modules WHERE id=?", (int(module_id),)
@@ -478,12 +579,14 @@ def create_lesson(module_id, data, actor="admin"):
         cur = conn.execute(
             """
             INSERT INTO lessons(module_id,course_code,title,lesson_type,content,media_id,
-                                duration_minutes,position,is_required,quiz_pass_score)
-            VALUES(?,?,?,?,?,?,?,?,?,?)
+                                duration_minutes,position,is_required,quiz_pass_score,
+                                alt_text,transcript)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (int(module_id), module["course_code"], title, lesson_type, content,
              media_id, duration, int(position),
-             1 if data.get("is_required", True) else 0, pass_score),
+             1 if data.get("is_required", True) else 0, pass_score,
+             alt_text, transcript),
         )
         lesson_id = int(cur.lastrowid)
         record("LessonCreated", actor, "lesson", lesson_id,
@@ -508,7 +611,8 @@ def update_lesson(lesson_id, data, actor="admin"):
         lesson_type = str(data.get("lesson_type", existing["lesson_type"])).strip().lower()
         if lesson_type not in LESSON_TYPES:
             raise ValueError(f"lesson_type must be one of: {', '.join(LESSON_TYPES)}")
-        content, media_id = _prepare_lesson(data, lesson_type, existing)
+        content, media_id, alt_text, transcript = _prepare_lesson(
+            data, lesson_type, existing)
         title = str(data.get("title", existing["title"])).strip()
         if not title:
             raise ValueError("A lesson title is required")
@@ -525,11 +629,11 @@ def update_lesson(lesson_id, data, actor="admin"):
             """
             UPDATE lessons SET title=?, lesson_type=?, content=?, media_id=?,
                    duration_minutes=?, position=?, is_required=?, quiz_pass_score=?,
-                   updated_at=?
+                   alt_text=?, transcript=?, updated_at=?
             WHERE id=?
             """,
             (title, lesson_type, content, media_id, duration, position, is_required,
-             pass_score, _now(), int(lesson_id)),
+             pass_score, alt_text, transcript, _now(), int(lesson_id)),
         )
         record("LessonUpdated", actor, "lesson", int(lesson_id),
                {"fields": sorted(data), "type": lesson_type}, conn=conn)
@@ -703,7 +807,8 @@ def get_progress(employee_id, course_code):
                 (module["id"],),
             ).fetchall()
             module["lessons"] = [
-                _serialize_lesson(lesson, progress_map.get(lesson["id"]), conn)
+                _serialize_lesson(lesson, progress_map.get(lesson["id"]), conn,
+                                  actor=employee_id)
                 for lesson in lessons
             ]
         attempts = [dict(r) for r in conn.execute(
@@ -761,13 +866,95 @@ def _upsert_progress(conn, employee_id, lesson_id, *, status, position_seconds=N
     return newly_completed
 
 
+REVIEW_INTERVALS = (3, 7, 21, 60, 120)
+
+
+def _guard_learning(conn, employee_id, lesson, privileged, *,
+                    allow_review_retake=False):
+    """Learners may only record progress for courses they are assigned to.
+
+    Audit fix (v0.6.0): previously any authenticated learner could create
+    progress/attempts for any lesson (including draft courses), polluting
+    gradebook evidence and pre-loading progress for a future assignment.
+    Privileged recorders (complete_any/manage_*) bypass; completed-course
+    quiz retakes are allowed only as spaced-retrieval reviews.
+    """
+    if privileged:
+        return
+    assignment = _latest_assignment(conn, employee_id, lesson["course_code"])
+    if not assignment:
+        raise ValueError("Enroll in this course before recording progress")
+    if assignment["status"] in ("completed", "exempted"):
+        if allow_review_retake and conn.execute(
+            "SELECT 1 FROM review_schedules WHERE employee_id=? AND lesson_id=?",
+            (employee_id, int(lesson["id"])),
+        ).fetchone():
+            return
+        raise ValueError("This assignment is closed")
+    course = conn.execute(
+        "SELECT status FROM courses WHERE course_code=?", (lesson["course_code"],)
+    ).fetchone()
+    if course and course["status"] != "published":
+        raise ValueError("This course is not published")
+
+
+def _schedule_review(conn, employee_id, lesson, score, passed):
+    """Spaced retrieval (v0.6.0): pass pushes the next review out along a
+    3/7/21/60/120-day ladder; a fail brings it back to tomorrow."""
+    existing = conn.execute(
+        "SELECT repetitions FROM review_schedules "
+        "WHERE employee_id=? AND lesson_id=?",
+        (employee_id, int(lesson["id"])),
+    ).fetchone()
+    if passed:
+        repetitions = (int(existing["repetitions"]) + 1) if existing else 1
+        interval = REVIEW_INTERVALS[min(repetitions - 1, len(REVIEW_INTERVALS) - 1)]
+    else:
+        repetitions = 0
+        interval = 1
+    due_at = (datetime.now(timezone.utc) + timedelta(days=interval)).isoformat()
+    conn.execute(
+        """
+        INSERT INTO review_schedules(employee_id,lesson_id,course_code,repetitions,
+                                     interval_days,last_score,due_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(employee_id,lesson_id) DO UPDATE SET
+          repetitions=excluded.repetitions, interval_days=excluded.interval_days,
+          last_score=excluded.last_score, due_at=excluded.due_at,
+          updated_at=excluded.updated_at
+        """,
+        (employee_id, int(lesson["id"]), lesson["course_code"], repetitions,
+         interval, float(score), due_at, _now()),
+    )
+
+
+def list_review_queue(employee_id):
+    """Due spaced-retrieval reviews for an employee, oldest first."""
+    with connection() as conn:
+        found = [dict(item) for item in conn.execute(
+            """
+            SELECT rs.lesson_id, rs.course_code, rs.repetitions, rs.interval_days,
+                   rs.last_score, rs.due_at, rs.updated_at,
+                   l.title lesson_title, c.title course_title
+            FROM review_schedules rs
+            JOIN lessons l ON l.id=rs.lesson_id
+            JOIN courses c ON c.course_code=rs.course_code
+            WHERE rs.employee_id=? AND rs.due_at<=?
+            ORDER BY rs.due_at, rs.id
+            """,
+            (employee_id, _now()),
+        ).fetchall()]
+    return found
+
+
 def record_lesson_progress(employee_id, lesson_id, *, position_seconds=None,
-                           completed=False, actor=None):
+                           completed=False, actor=None, privileged=False):
     actor = actor or employee_id
     with connection() as conn:
         lesson = conn.execute("SELECT * FROM lessons WHERE id=?", (int(lesson_id),)).fetchone()
         if not lesson:
             raise ValueError("Lesson not found")
+        _guard_learning(conn, employee_id, lesson, privileged)
         if completed and lesson["lesson_type"] == "quiz":
             raise ValueError("Pass the quiz to complete this lesson")
         status = "completed" if completed else "in_progress"
@@ -811,14 +998,74 @@ def _normalise_answers(answers, count):
     return result
 
 
-def submit_quiz(employee_id, lesson_id, answers, actor=None):
+def submit_quiz(employee_id, lesson_id, answers, actor=None, privileged=False,
+                client_attempt_id=None):
     actor = actor or employee_id
+    if client_attempt_id:
+        # Idempotent retry (v0.7.0 offline sync): return the stored attempt
+        # instead of recording a second one. Checked before the enrolment
+        # guard because a first successful submit may have closed the
+        # assignment in the meantime.
+        with connection() as conn:
+            existing = conn.execute(
+                "SELECT * FROM quiz_attempts WHERE client_attempt_id=?",
+                (str(client_attempt_id),),
+            ).fetchone()
+            if existing:
+                if existing["employee_id"] != employee_id \
+                        or int(existing["lesson_id"]) != int(lesson_id):
+                    raise ValueError(
+                        "client_attempt_id already used for a different attempt")
+                snapshot = json.loads(existing["question_snapshot_json"] or "{}")
+                snap_questions = snapshot.get("questions", []) \
+                    if isinstance(snapshot, dict) else snapshot
+                given = json.loads(existing["answers_json"] or "[]")
+                passed = bool(existing["passed"])
+                results = []
+                for position, question in enumerate(snap_questions):
+                    answer = given[position] if position < len(given) else -1
+                    item = {
+                        "question_id": question.get("id"),
+                        "given_index": answer,
+                        "correct": answer == question.get("correct_index"),
+                    }
+                    if passed:
+                        item["explanation"] = question.get("explanation", "")
+                    results.append(item)
+                lesson = conn.execute(
+                    "SELECT course_code, quiz_pass_score FROM lessons WHERE id=?",
+                    (int(lesson_id),),
+                ).fetchone()
+                pass_score = float(
+                    snapshot.get("pass_score", lesson["quiz_pass_score"] or 0)
+                    if isinstance(snapshot, dict) else (lesson["quiz_pass_score"] or 0))
+                attempts = int(conn.execute(
+                    "SELECT COUNT(*) FROM quiz_attempts "
+                    "WHERE employee_id=? AND lesson_id=?",
+                    (employee_id, int(lesson_id)),
+                ).fetchone()[0])
+                assignment = _latest_assignment(
+                    conn, employee_id, lesson["course_code"])
+                course_code = lesson["course_code"]
+                score = float(existing["score"])
+                correct = sum(1 for item in results if item["correct"])
+        if existing:
+            return {
+            "lesson_id": int(lesson_id), "score": score,
+            "pass_score": pass_score, "passed": passed, "correct": correct,
+            "total": len(results), "results": results, "attempts": attempts,
+            "assignment": assignment,
+            "progress": get_progress(employee_id, course_code),
+            "deduplicated": True,
+        }
     with connection() as conn:
         lesson = conn.execute("SELECT * FROM lessons WHERE id=?", (int(lesson_id),)).fetchone()
         if not lesson:
             raise ValueError("Lesson not found")
         if lesson["lesson_type"] != "quiz":
             raise ValueError("This lesson is not a quiz")
+        _guard_learning(conn, employee_id, lesson, privileged,
+                        allow_review_retake=True)
         questions = [dict(r) for r in conn.execute(
             "SELECT * FROM quiz_questions WHERE lesson_id=? ORDER BY position, id",
             (int(lesson_id),),
@@ -842,11 +1089,30 @@ def submit_quiz(employee_id, lesson_id, answers, actor=None):
             if passed:
                 item["explanation"] = question["explanation"]
             results.append(item)
+        # Snapshot the questions exactly as answered (v0.7.0): later edits to
+        # a question must not rewrite the meaning of stored attempts.
+        snapshot = {
+            "pass_score": pass_score,
+            "questions": [
+                {
+                    "id": question["id"], "prompt": question["prompt"],
+                    "options": json.loads(question["options_json"] or "[]"),
+                    "correct_index": question["correct_index"],
+                    "explanation": question["explanation"],
+                    "position": question["position"],
+                }
+                for question in questions
+            ],
+        }
         conn.execute(
-            "INSERT INTO quiz_attempts(employee_id,lesson_id,score,passed,answers_json) "
-            "VALUES(?,?,?,?,?)",
-            (employee_id, int(lesson_id), score, 1 if passed else 0, json.dumps(given)),
+            "INSERT INTO quiz_attempts(employee_id,lesson_id,score,passed,answers_json,"
+            "client_attempt_id,question_snapshot_json) VALUES(?,?,?,?,?,?,?)",
+            (employee_id, int(lesson_id), score, 1 if passed else 0,
+             json.dumps(given),
+             str(client_attempt_id) if client_attempt_id else None,
+             json.dumps(snapshot)),
         )
+        _schedule_review(conn, employee_id, lesson, score, passed)
         if passed:
             _upsert_progress(conn, employee_id, lesson_id, status="completed",
                              completed=True)
@@ -896,13 +1162,16 @@ def _maybe_complete(employee_id, course_code):
         }
         if any(item["id"] not in completed for item in required):
             return assignment
+        # Cycle-scoped evidence (audit fix, v0.6.0): a recertification cycle
+        # must not inherit best scores from the previous cycle.
         best = conn.execute(
             """
             SELECT MAX(qa.score) FROM quiz_attempts qa
             JOIN lessons l ON l.id=qa.lesson_id
             WHERE qa.employee_id=? AND l.course_code=? AND qa.passed=1
+              AND DATE(qa.created_at) >= DATE(?)
             """,
-            (employee_id, course_code),
+            (employee_id, course_code, assignment["assigned_at"]),
         ).fetchone()[0]
     try:
         return services.complete_assignment(employee_id, course_code, best, employee_id)
@@ -927,14 +1196,28 @@ def enroll(employee_id, course_code, actor=None):
         latest = _latest_assignment(conn, employee_id, course_code)
         if latest:
             return latest
+        # Prerequisites (v0.6.0): self-enrolment requires each prerequisite's
+        # latest assignment to be completed or exempted. Assignment by
+        # policy/path/admin remains an explicit override.
+        for prerequisite in [item.strip().upper() for item in
+                             (course["prerequisite_codes"] or "").split(",")
+                             if item.strip()]:
+            prerequisite_assignment = _latest_assignment(
+                conn, employee_id, prerequisite)
+            if not prerequisite_assignment or prerequisite_assignment["status"] \
+                    not in ("completed", "exempted"):
+                raise ValueError(
+                    f"Complete prerequisite course {prerequisite} first")
     return services.assign_course(employee_id, course_code, 30, actor or employee_id,
                                   source="self")
 
 
 __all__ = [
-    "COURSE_STATUSES", "LESSON_TYPES", "LEVELS", "add_question", "create_course",
+    "COURSE_STATUSES", "LESSON_TYPES", "LEVELS", "REVIEW_INTERVALS",
+    "accessibility_report", "add_question", "create_course",
     "create_lesson", "create_module", "delete_lesson", "delete_module",
-    "delete_question", "enroll", "get_course_detail", "get_progress", "list_courses",
-    "list_questions", "normalize_youtube", "record_lesson_progress", "submit_quiz",
+    "delete_question", "enroll", "get_course_detail", "get_progress",
+    "list_courses", "list_questions", "list_review_queue",
+    "normalize_youtube", "record_lesson_progress", "submit_quiz",
     "update_course", "update_lesson", "update_module", "update_question",
 ]

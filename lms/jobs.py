@@ -77,6 +77,57 @@ def enqueue(job_type: str, payload: dict | None = None, *, actor: str = "system"
         return insert(db)
 
 
+def _reclaim_stale(conn, now: str, stale_cutoff: str) -> int:
+    """Recover jobs whose worker died mid-run (audit fix, v0.6.0).
+
+    A ``running`` row with an expired lease is requeued while attempts remain,
+    otherwise terminally failed. Without this a crashed worker stranded its
+    jobs in ``running`` forever, because claim only looked at ``queued`` rows.
+    """
+    reclaimed = 0
+    stale_rows = conn.execute(
+        "SELECT * FROM jobs WHERE status='running' AND locked_at IS NOT NULL "
+        "AND locked_at<=?",
+        (stale_cutoff,),
+    ).fetchall()
+    for job in stale_rows:
+        if int(job["attempts"]) >= int(job["max_attempts"]):
+            conn.execute(
+                """
+                UPDATE jobs SET status='failed', last_error='Worker lease expired',
+                    completed_at=?, updated_at=?, locked_at=NULL, locked_by=NULL
+                WHERE id=? AND status='running'
+                """,
+                (now, now, job["id"]),
+            )
+            _event(conn, job["id"], "lease_expired_failed",
+                   f"worker={job['locked_by'] or ''}")
+            audit.record("JobFailed", "worker", "job", job["id"],
+                         {"error": "Worker lease expired"}, conn=conn)
+        else:
+            conn.execute(
+                """
+                UPDATE jobs SET status='queued', run_at=?, last_error=?,
+                    updated_at=?, locked_at=NULL, locked_by=NULL
+                WHERE id=? AND status='running'
+                """,
+                (now, "Worker lease expired; requeued", now, job["id"]),
+            )
+            _event(conn, job["id"], "lease_expired_requeued",
+                   f"worker={job['locked_by'] or ''}")
+        reclaimed += 1
+    return reclaimed
+
+
+def reclaim_stale(*, stale_after_seconds: int = 300, worker_id: str = "") -> int:
+    """Public stale-lease recovery, also run implicitly by :func:`claim`."""
+    with connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        count = _reclaim_stale(conn, _now(), _iso(-int(stale_after_seconds)))
+        conn.commit()
+    return count
+
+
 def claim(worker_id: str | None = None, *, limit: int = 10,
           stale_after_seconds: int = 300) -> list[dict]:
     worker_id = worker_id or secrets.token_hex(8)
@@ -85,6 +136,7 @@ def claim(worker_id: str | None = None, *, limit: int = 10,
     stale = _iso(-stale_after_seconds)
     with connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        _reclaim_stale(conn, now, stale)
         candidates = conn.execute(
             """
             SELECT * FROM jobs
@@ -116,10 +168,15 @@ def claim(worker_id: str | None = None, *, limit: int = 10,
     return claimed
 
 
-def complete(job_id: int, result=None) -> bool:
+def complete(job_id: int, result=None, *, worker_id: str | None = None) -> bool:
     now = _now()
     detail = json.dumps(result or {}, sort_keys=True, default=str)[:1000]
     with connection() as conn:
+        current = conn.execute(
+            "SELECT locked_by FROM jobs WHERE id=?", (int(job_id),)
+        ).fetchone()
+        if worker_id and (not current or current["locked_by"] != worker_id):
+            return False  # fenced: this worker no longer holds the lease
         updated = conn.execute(
             """
             UPDATE jobs SET status='succeeded', completed_at=?, updated_at=?,
@@ -136,11 +193,14 @@ def complete(job_id: int, result=None) -> bool:
         return True
 
 
-def fail(job_id: int, error: str, *, attempts: int | None = None) -> bool:
+def fail(job_id: int, error: str, *, attempts: int | None = None,
+         worker_id: str | None = None) -> bool:
     with connection() as conn:
         job = conn.execute("SELECT * FROM jobs WHERE id=?", (int(job_id),)).fetchone()
         if not job or job["status"] != "running":
             return False
+        if worker_id and job["locked_by"] != worker_id:
+            return False  # fenced: another worker holds (or took) the lease
         used = int(attempts if attempts is not None else job["attempts"])
         maximum = int(job["max_attempts"])
         now = _now()
@@ -149,7 +209,7 @@ def fail(job_id: int, error: str, *, attempts: int | None = None) -> bool:
                 """
                 UPDATE jobs SET status='failed', last_error=?, updated_at=?,
                     completed_at=?, locked_at=NULL, locked_by=NULL
-                WHERE id=?
+                WHERE id=? AND status='running'
                 """,
                 (str(error)[:2000], now, now, int(job_id)),
             )
@@ -162,7 +222,7 @@ def fail(job_id: int, error: str, *, attempts: int | None = None) -> bool:
                 """
                 UPDATE jobs SET status='queued', last_error=?, updated_at=?,
                     run_at=?, locked_at=NULL, locked_by=NULL
-                WHERE id=?
+                WHERE id=? AND status='running'
                 """,
                 (str(error)[:2000], now, _iso(delay), int(job_id)),
             )
@@ -180,7 +240,7 @@ def retry(job_id: int, actor: str = "system") -> bool:
             """
             UPDATE jobs SET status='queued', attempts=0, run_at=?, updated_at=?,
                 completed_at=NULL, locked_at=NULL, locked_by=NULL, last_error=NULL
-            WHERE id=?
+            WHERE id=? AND status='failed'
             """,
             (_now(), _now(), int(job_id)),
         )
@@ -238,15 +298,16 @@ def run_once(worker_id: str | None = None, *, batch_size: int = 10) -> list[dict
             result = run_job(job)
         except Exception as exc:  # one bad job must not stop the batch
             logger.exception("Job %s failed", job["id"])
-            fail(job["id"], str(exc), attempts=job["attempts"])
+            fail(job["id"], str(exc), attempts=job["attempts"],
+                 worker_id=job.get("locked_by"))
             results.append({"id": job["id"], "status": "failed", "error": str(exc)})
         else:
-            complete(job["id"], result)
+            complete(job["id"], result, worker_id=job.get("locked_by"))
             results.append({"id": job["id"], "status": "succeeded", "result": result})
     return results
 
 
 __all__ = [
     "JOB_TYPES", "STATUSES", "UnknownJobType", "claim", "complete", "enqueue",
-    "fail", "get_job", "list_jobs", "retry", "run_job", "run_once",
+    "fail", "get_job", "list_jobs", "reclaim_stale", "retry", "run_job", "run_once",
 ]

@@ -14,11 +14,12 @@ import hmac
 import ipaddress
 import json
 import logging
+import sqlite3
 import threading
 import time
 
 from .config import get_settings
-from .db import row
+from .db import connection, row
 from .permissions import ROLE_PERMISSIONS
 
 logger = logging.getLogger("lms.identity")
@@ -42,6 +43,11 @@ def reset_nonce_cache() -> None:
     """Clear replay state; primarily useful between test configurations."""
     with _nonce_lock:
         _seen_nonces.clear()
+    try:
+        with connection() as conn:
+            conn.execute("DELETE FROM proxy_nonces")
+    except sqlite3.Error:
+        pass  # pre-v0.6 database: in-memory fallback has no table to clear
 
 
 def sign_assertion(payload: dict, secret: str | None = None) -> str:
@@ -73,7 +79,31 @@ def _trusted_remote(remote: str, networks: tuple[str, ...]) -> bool:
     return False
 
 
+def _consume_nonce_db(nonce: str, expires_at: int, now: int) -> bool:
+    """Persist a nonce. Returns False when no proxy_nonces table exists yet."""
+    try:
+        with connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM proxy_nonces WHERE expires_at<=?", (now,))
+            try:
+                conn.execute(
+                    "INSERT INTO proxy_nonces(nonce,expires_at) VALUES(?,?)",
+                    (nonce, int(expires_at)),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ProxyIdentityError(
+                    "The proxy assertion has already been used"
+                ) from exc
+        return True
+    except sqlite3.OperationalError:
+        return False  # table missing (unmigrated DB): caller uses memory cache
+
+
 def _consume_nonce(nonce: str, expires_at: int, now: int) -> None:
+    # DB-backed replay state (v0.6.0) survives restarts and is shared across
+    # worker processes; the in-memory cache is only a pre-migration fallback.
+    if _consume_nonce_db(nonce, expires_at, now):
+        return
     with _nonce_lock:
         expired = [key for key, value in _seen_nonces.items() if value <= now]
         for key in expired:

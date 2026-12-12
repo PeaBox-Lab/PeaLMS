@@ -11,7 +11,7 @@ from __future__ import annotations
 import secrets
 from datetime import datetime, timezone
 
-from . import services
+from . import services, skills
 from .audit import record
 from .db import connection, row, rows
 
@@ -324,6 +324,9 @@ def create_path(data, actor="admin") -> dict:
     courses = data.get("courses") or []
     if isinstance(courses, str):
         courses = [item.strip() for item in courses.splitlines() if item.strip()]
+    # Audit fix (v0.6.0): de-duplicate like update_path; duplicates previously
+    # hit the UNIQUE constraint mid-transaction and surfaced as a bare 409.
+    courses = list(dict.fromkeys(_code(item) for item in courses if _code(item)))
     with connection() as conn:
         cur = conn.execute(
             """
@@ -499,6 +502,11 @@ def on_course_completed(employee_id, course_code, score=None, actor=None) -> dic
             if award:
                 awarded.append(award["verification_code"])
 
+        # Skills evidence (v0.6.0): completing a mapped course raises the
+        # employee's proficiency to the course target (never lowers it).
+        skill_awards = skills.award_for_completion(
+            conn, employee_id, course_code, actor)
+
         path_ids = [
             item[0] for item in conn.execute(
                 """
@@ -571,6 +579,7 @@ def on_course_completed(employee_id, course_code, score=None, actor=None) -> dic
                     awarded.append(award["verification_code"])
         record("ProgressionEvaluated", actor, "employee", employee_id,
                {"course_code": course_code, "awards": len(awarded),
+                "skills": len(skill_awards),
                 "advanced_paths": len(next_assignments)}, conn=conn)
 
     for course in next_assignments:
@@ -578,7 +587,7 @@ def on_course_completed(employee_id, course_code, score=None, actor=None) -> dic
             employee_id, course[0], 30, actor, source="path"
         )
         advanced.append({"course_code": course[0], "assignment_id": assignment["id"]})
-    return {"awarded": awarded, "advanced": advanced}
+    return {"awarded": awarded, "advanced": advanced, "skills": skill_awards}
 
 
 # ---------------------------------------------------------------------------
@@ -613,13 +622,26 @@ def get_course_grade(employee_id, course_code) -> dict | None:
         components = []
         scores = []
         for lesson in lessons:
-            attempts = conn.execute(
-                """
-                SELECT id,score,passed,created_at FROM quiz_attempts
-                WHERE employee_id=? AND lesson_id=? ORDER BY id DESC
-                """,
-                (employee_id, lesson["id"]),
-            ).fetchall()
+            # Cycle-scoped evidence (audit fix, v0.6.0): attempts before the
+            # latest cycle's assignment date belong to the previous cycle.
+            if assignment and assignment["assigned_at"]:
+                attempts = conn.execute(
+                    """
+                    SELECT id,score,passed,created_at FROM quiz_attempts
+                    WHERE employee_id=? AND lesson_id=?
+                      AND DATE(created_at) >= DATE(?)
+                    ORDER BY id DESC
+                    """,
+                    (employee_id, lesson["id"], assignment["assigned_at"]),
+                ).fetchall()
+            else:
+                attempts = conn.execute(
+                    """
+                    SELECT id,score,passed,created_at FROM quiz_attempts
+                    WHERE employee_id=? AND lesson_id=? ORDER BY id DESC
+                    """,
+                    (employee_id, lesson["id"]),
+                ).fetchall()
             if attempts:
                 best = max(float(item["score"]) for item in attempts)
                 scores.append(best)
@@ -1065,10 +1087,12 @@ def delete_post(post_id, actor="admin") -> dict:
 
 
 def can_post(employee_id, course_code) -> bool:
+    # Audit fix (v0.6.0): an exempted assignment no longer grants discussion
+    # access; any other latest-cycle status (incl. completed) keeps history.
     return bool(row(
         """
         SELECT 1 FROM assignments
-        WHERE employee_id=? AND course_code=? LIMIT 1
+        WHERE employee_id=? AND course_code=? AND status!='exempted' LIMIT 1
         """,
         (employee_id, _code(course_code)),
     ))

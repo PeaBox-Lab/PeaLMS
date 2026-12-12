@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from lms import api, auth, config, content, engagement, hris, media, services
-from lms.db import connection, init_db, schema_version
+from lms.db import SCHEMA_VERSION, connection, init_db, schema_version
 from lms.seed import seed
 
 
@@ -28,7 +28,7 @@ class IsolatedEngagementDb(unittest.TestCase):
             "LMS_MEDIA_DIR": str(self.tmp / "media"),
             "LMS_DEMO_MODE": "true",
             "LMS_RATE_LIMIT_PER_MINUTE": "0",
-            "LMS_SESSION_SECRET": "test-secret-not-for-production",
+            "LMS_SESSION_SECRET": "test-secret-not-for-production-0123456789",
             "LMS_SEED_ON_START": "true",
         })
         config.reset_settings()
@@ -55,8 +55,8 @@ class IsolatedEngagementDb(unittest.TestCase):
 
 
 class SchemaAndSeedTests(IsolatedEngagementDb):
-    def test_schema_version_is_six(self):
-        self.assertEqual(schema_version(), 6)
+    def test_schema_version_is_current(self):
+        self.assertEqual(schema_version(), SCHEMA_VERSION)
 
     def test_engagement_seed_data_exists(self):
         self.assertTrue(engagement.list_cohorts())
@@ -448,6 +448,10 @@ class AuditRegressionTests(IsolatedEngagementDb):
         content.create_lesson(module["id"], {
             "title": "Required reading", "lesson_type": "text", "content": "Read me",
         }, "demo-admin")
+        # Audit fix (v0.6.0): draft courses can no longer be assigned at all.
+        with self.assertRaises(ValueError):
+            services.assign_course("E1003", "DRAFT-Y", actor="demo-admin")
+        content.update_course("DRAFT-Y", {"status": "published"}, "demo-admin")
         services.assign_course("E1003", "DRAFT-Y", actor="demo-admin")
         result = self.call("POST", "/assignments/complete", {
             "employee_id": "E1003", "course_code": "DRAFT-Y",

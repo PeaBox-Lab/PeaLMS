@@ -31,6 +31,7 @@ from .security import (
     new_request_id,
     security_headers,
 )
+from .permissions import has_permission
 from .seed import seed
 
 __all__ = ["Handler", "LmsServer", "create_server", "issue_demo_token", "main", "verify_token"]
@@ -47,7 +48,9 @@ STATIC_TYPES = {
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "CorporateLMS"
+    sys_version = ""  # do not leak the Python version in Server headers
     protocol_version = "HTTP/1.1"
+    timeout = 60  # socket timeout so slow clients cannot pin threads forever
 
     # -- response helpers -------------------------------------------------
     def _write(self, status, payload, content_type="application/json; charset=utf-8",
@@ -72,7 +75,13 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
 
     def _is_tls(self):
-        return self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+        # Audit fix (v0.6.0): only a configured trusted proxy may assert TLS
+        # termination via X-Forwarded-Proto; ignore the header from anyone else.
+        if self.headers.get("X-Forwarded-Proto", "").lower() != "https":
+            return False
+        remote = self.client_address[0] if self.client_address else ""
+        return proxy_identity._trusted_remote(
+            remote, get_settings().proxy_trusted_proxies)
 
     def _json_error(self, status, error, message, request_id="", extra_headers=None):
         self._write(status, {"error": error, "message": message},
@@ -147,16 +156,26 @@ class Handler(BaseHTTPRequestHandler):
             stream.close()
             raise
 
-    def _serve_media(self, path, query, request_id):
+    def _serve_media(self, path, query, request_id, identity=None):
         """Serve a signed media object, honouring HTTP range requests."""
         match = re.match(r"^/media/(\d+)$", path)
         if not match:
             self._json_error(404, "not_found", "Resource not found", request_id)
             return 404
         media_id = int(match.group(1))
-        if not media.verify(media_id, query.get("exp"), query.get("sig")):
+        bound_actor = str(query.get("actor", "") or "")
+        if not media.verify(media_id, query.get("exp"), query.get("sig"), bound_actor):
             self._json_error(404, "not_found", "Media link is invalid or expired", request_id)
             return 404
+        # Actor-bound links (v0.7.0): when the request carries an authenticated
+        # identity, it must be the actor the link was minted for. Anonymous
+        # requests (plain <img>/<video> loads, which cannot send Authorization)
+        # rely on the unguessable short-lived signature alone — a leaked link
+        # remains a bearer capability until it expires (documented residual).
+        if bound_actor and identity and identity.get("actor") != bound_actor:
+            self._json_error(403, "forbidden",
+                             "This media link was issued to another user", request_id)
+            return 403
         item = media.get(media_id)
         if not item:
             self._json_error(404, "not_found", "Resource not found", request_id)
@@ -261,14 +280,18 @@ class Handler(BaseHTTPRequestHandler):
         identity = self._identity()
         actor = (identity or {}).get("actor")
 
+        # Certificate verification codes are bearer-like secrets; never log them.
+        log_path = re.sub(r"(/credentials/verify/)[^/?]+", r"\1***", path)
         limiter: RateLimiter = self.server.rate_limiter
         allowed, retry_after = limiter.allow(f"{remote}|{actor or '-'}")
         if not allowed:
             status = 429
+            self.close_connection = True  # request body is unread
             self._json_error(429, "rate_limited",
                              "Too many requests; slow down and retry.", request_id,
-                             extra_headers={"Retry-After": str(retry_after)})
-            self._log(method, path, status, started, remote, actor, request_id)
+                             extra_headers={"Retry-After": str(retry_after),
+                                            "Connection": "close"})
+            self._log(method, log_path, status, started, remote, actor, request_id)
             return
 
         if path.startswith("/media/"):
@@ -276,10 +299,32 @@ class Handler(BaseHTTPRequestHandler):
                 status = 405
                 self._method_not_allowed(request_id)
             else:
-                status = self._serve_media(path, query, request_id)
+                status = self._serve_media(path, query, request_id, identity)
         elif path.startswith("/api"):
             try:
                 if method == "POST" and api.is_media_upload(path):
+                    # Audit fix (v0.6.0): authorize before spooling up to
+                    # max_upload_bytes to disk for unauthenticated clients.
+                    if not identity:
+                        self.close_connection = True
+                        status = 401
+                        self._json_error(401, "unauthorized",
+                                         "A valid session is required", request_id,
+                                         extra_headers={"Connection": "close"})
+                        self._log(method, log_path, status, started, remote,
+                                  actor, request_id)
+                        return
+                    if not has_permission((identity or {}).get("role"),
+                                          "manage_content"):
+                        self.close_connection = True
+                        status = 403
+                        self._json_error(403, "forbidden",
+                                         "The manage_content permission is required",
+                                         request_id,
+                                         extra_headers={"Connection": "close"})
+                        self._log(method, log_path, status, started, remote,
+                                  actor, request_id)
+                        return
                     with self._stream_body(get_settings().max_upload_bytes) as upload:
                         result = api.handle_media_upload(
                             identity,
@@ -298,7 +343,9 @@ class Handler(BaseHTTPRequestHandler):
                             result.headers, request_id)
             except OverflowError as exc:
                 status = 413
-                self._json_error(413, "payload_too_large", str(exc), request_id)
+                self.close_connection = True  # oversized body may be unread
+                self._json_error(413, "payload_too_large", str(exc), request_id,
+                                 extra_headers={"Connection": "close"})
             except ValueError as exc:
                 status = 400
                 self._json_error(400, "validation_error", str(exc), request_id)
@@ -314,7 +361,7 @@ class Handler(BaseHTTPRequestHandler):
             status = 405
             self._method_not_allowed(request_id)
 
-        self._log(method, path, status, started, remote, actor, request_id)
+        self._log(method, log_path, status, started, remote, actor, request_id)
 
     def _log(self, method, path, status, started, remote, actor, request_id):
         log_access(
@@ -383,6 +430,14 @@ def main(argv=None):
                 "LMS_ALLOW_REMOTE_DEMO=true is explicitly set"
             )
 
+    if settings.demo_mode:
+        # Audit warning (v0.6.0): demo impersonation trusts the TCP peer as
+        # "loopback". Behind a same-host reverse proxy every client looks
+        # loopback, so demo mode must never front a proxy in any deployment.
+        print("WARNING: demo impersonation is enabled (LMS_DEMO_MODE=true). "
+              "Never expose this mode through a reverse proxy or beyond "
+              "loopback; use LMS_AUTH_MODE=proxy with a real identity "
+              "provider for any shared deployment.")
     init_db()
     if args.migrate_only:
         from .db import schema_version

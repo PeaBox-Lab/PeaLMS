@@ -49,8 +49,12 @@ def _csv_safe(value):
         return ""
     if not isinstance(value, str):
         return value
+    # Spreadsheet apps ignore leading whitespace/BOM before formulae, so judge
+    # the first significant character (audit fix, v0.6.0).
     text = value.lstrip("\ufeff")
-    if text[:1] in ("=", "+", "-", "@", "\t", "\r"):
+    if text.lstrip(" \t")[:1] in ("=", "+", "-", "@"):
+        return "'" + text
+    if text[:1] in ("\t", "\r"):
         return "'" + text
     return text
 
@@ -68,3 +72,46 @@ def compliance_csv(employee_ids=None, department=None) -> str:
 
 def compliance_rows(employee_ids=None, department=None):
     return _fetch(employee_ids, department)
+
+
+def gradebook_export(employee_ids=None, department=None) -> dict:
+    """Hash-chained gradebook evidence export (v0.7.0).
+
+    Deterministic per-employee grades (score source and cycle included) plus
+    the audit chain's current head and verification verdict, so an external
+    verifier can confirm the export matches the tamper-evident log.
+    """
+    from datetime import datetime, timezone
+
+    from . import audit as audit_chain
+    from . import engagement
+
+    seen: list[str] = []
+    for item in _fetch(employee_ids, department):
+        if item["employee_id"] not in seen:
+            seen.append(item["employee_id"])
+    employees = []
+    with connection() as conn:
+        for employee_id in seen:
+            person = conn.execute(
+                "SELECT display_name, department FROM employees "
+                "WHERE employee_id=?", (employee_id,),
+            ).fetchone()
+            employees.append({
+                "employee_id": employee_id,
+                "display_name": person["display_name"] if person else employee_id,
+                "department": person["department"] if person else "",
+                "grades": engagement.gradebook(employee_id),
+            })
+        head = conn.execute(
+            "SELECT entry_hash FROM audit_events WHERE entry_hash IS NOT NULL "
+            "ORDER BY id DESC LIMIT 1").fetchone()
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "scope": {"department": department or "", "employee_count": len(employees)},
+        "audit": {
+            "chain_head": head[0] if head else None,
+            "verification": audit_chain.verify_chain(),
+        },
+        "employees": employees,
+    }

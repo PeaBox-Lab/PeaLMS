@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from lms import api, config, email, identity, jobs, notifications, services, worker
-from lms.db import connection, init_db, schema_version
+from lms.db import SCHEMA_VERSION, connection, init_db, schema_version
 from lms.seed import seed
 
 
@@ -34,7 +34,7 @@ class IsolatedV5Db(unittest.TestCase):
             "LMS_MEDIA_DIR": str(self.tmp / "media"),
             "LMS_DEMO_MODE": "true",
             "LMS_RATE_LIMIT_PER_MINUTE": "0",
-            "LMS_SESSION_SECRET": "test-secret-not-for-production",
+            "LMS_SESSION_SECRET": "test-secret-not-for-production-0123456789",
             "LMS_SEED_ON_START": "true",
         })
         config.reset_settings()
@@ -63,8 +63,8 @@ class IsolatedV5Db(unittest.TestCase):
 
 
 class SchemaTests(IsolatedV5Db):
-    def test_schema_version_is_six(self):
-        self.assertEqual(schema_version(), 6)
+    def test_schema_version_is_current(self):
+        self.assertEqual(schema_version(), SCHEMA_VERSION)
 
     def test_worker_tables_exist(self):
         with connection() as conn:
@@ -88,7 +88,7 @@ class ConfigurationTests(unittest.TestCase):
     def test_proxy_group_mapping_is_parsed_and_validated(self):
         settings = config.load_settings({
             "LMS_AUTH_MODE": "proxy",
-            "LMS_PROXY_SECRET": "shared-secret",
+            "LMS_PROXY_SECRET": "shared-secret-for-tests-0123456789",
             "LMS_PROXY_ROLE_GROUPS": "admins=learning_admin,trainers=instructor",
         })
         self.assertEqual(settings.proxy_role_groups, {
@@ -115,7 +115,7 @@ class ProxyIdentityTests(IsolatedV5Db):
     def enable_proxy(self, groups="admins=learning_admin,managers=manager"):
         os.environ.update({
             "LMS_AUTH_MODE": "proxy",
-            "LMS_PROXY_SECRET": "proxy-shared-secret",
+            "LMS_PROXY_SECRET": "proxy-shared-secret-for-tests-0123456789",
             "LMS_PROXY_ROLE_GROUPS": groups,
             "LMS_TRUSTED_PROXIES": "127.0.0.1/32",
         })
@@ -129,7 +129,7 @@ class ProxyIdentityTests(IsolatedV5Db):
             "exp": now + 300, "nonce": "nonce-123456",
         }
         payload.update(overrides)
-        return identity.sign_assertion(payload, "proxy-shared-secret")
+        return identity.sign_assertion(payload, "proxy-shared-secret-for-tests-0123456789")
 
     def test_signed_assertion_maps_server_group_to_role(self):
         self.enable_proxy()
@@ -167,7 +167,7 @@ class ProxyIdentityTests(IsolatedV5Db):
         expired = identity.sign_assertion({
             "sub": "E1003", "groups": [], "iat": now - 600,
             "exp": now - 300, "nonce": "expired-123456",
-        }, "proxy-shared-secret")
+        }, "proxy-shared-secret-for-tests-0123456789")
         with self.assertRaises(identity.ProxyIdentityError):
             identity.verify_header(expired, remote="127.0.0.1")
         identity.verify_header(self.assertion(), remote="127.0.0.1")

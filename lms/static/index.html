@@ -10,7 +10,7 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header>
-  <div class="brand"><span class="brand-mark">L</span><strong>Corporate LMS</strong><small id="version">v0.5.0</small></div>
+  <div class="brand"><span class="brand-mark">L</span><strong>Corporate LMS</strong><small id="version">v0.7.0</small></div>
   <div class="session">
     <div id="demoControls" class="session-controls">
       <label for="role">View as</label>
@@ -27,7 +27,7 @@
       <input id="actor" value="demo-admin" autocomplete="username">
       <button type="button" class="ghost" data-action="refresh-session">Switch</button>
     </div>
-    <button type="button" class="bell" data-action="show-notifications" aria-label="Notifications">
+    <button type="button" class="bell" data-action="show-notifications">
       Alerts <span id="bellCount" class="pill" hidden>0</span>
     </button>
   </div>
@@ -39,6 +39,7 @@
   <button type="button" data-view="learning">My learning</button>
   <button type="button" data-view="paths" data-perm="read">Learning paths</button>
   <button type="button" data-view="gradebook" data-perm="read">Gradebook</button>
+  <button type="button" data-view="skills" data-perm="read">Skills</button>
   <button type="button" data-view="credentials" data-perm="read">Credentials</button>
   <button type="button" data-view="discussions" data-perm="read">Discussions</button>
   <button type="button" data-view="team" data-perm="read_team">Team</button>
@@ -66,7 +67,10 @@
   <section id="catalog" class="view">
     <div class="page-title">
       <div><h1>Course catalog</h1><p>Browse learning, continue where you left off, and track your progress.</p></div>
-      <button type="button" data-perm="manage_content" data-action="new-course">New course</button>
+      <div class="actions">
+        <label class="upload-label" data-perm="manage_content">Import package<input id="packageFile" type="file" accept=".json,application/json" hidden></label>
+        <button type="button" data-perm="manage_content" data-action="new-course">New course</button>
+      </div>
     </div>
     <form id="catalogFilter" class="filters">
       <label>Search<input name="q" placeholder="Title, code, tag or author"></label>
@@ -204,10 +208,51 @@
   <section id="gradebook" class="view">
     <div class="page-title">
       <div><h1>Gradebook</h1><p>Quiz evidence, final scores and completion status in one record.</p></div>
-      <select id="gradebookLearner" aria-label="Learner"></select>
+      <div class="actions">
+        <select id="gradebookLearner" aria-label="Learner"></select>
+        <button type="button" class="secondary" data-perm="export" data-action="export-gradebook">Export gradebook JSON</button>
+      </div>
     </div>
     <div id="gradebookBody" class="stack"></div>
     <p id="gradebookMeta" class="meta-line"></p>
+  </section>
+
+  <section id="skills" class="view">
+    <div class="page-title">
+      <div><h1>Skills and mastery</h1><p>Proficiency from course evidence, skill gaps with next-step recommendations, and due retrieval reviews.</p></div>
+      <div class="actions">
+        <select id="skillsLearner" aria-label="Learner"></select>
+        <button type="button" data-perm="manage_learning" data-action="open-dialog" data-dialog="skillDialog">New skill</button>
+      </div>
+    </div>
+    <div id="skillsBody" class="stack"></div>
+    <article class="card">
+      <h2>Skills taxonomy</h2>
+      <div id="taxonomyBody" class="table-wrap"></div>
+    </article>
+    <article class="card" data-perm-any="manage_content manage_learning">
+      <h2>Map a course to a skill</h2>
+      <form id="mapSkillForm" class="filters">
+        <label>Course<select id="mapCourse" required></select></label>
+        <label>Skill<select id="mapSkill" required></select></label>
+        <label>Target level<select id="mapLevel">
+          <option value="1">1 Foundation</option><option value="2">2 Working</option>
+          <option value="3" selected>3 Proficient</option><option value="4">4 Advanced</option>
+          <option value="5">5 Expert</option>
+        </select></label>
+        <button type="submit">Map skill</button>
+      </form>
+      <form id="assessSkillForm" class="filters">
+        <label>Skill<select id="assessSkill" required></select></label>
+        <label>Level<select id="assessLevel">
+          <option value="0">0 None</option><option value="1">1 Foundation</option>
+          <option value="2">2 Working</option><option value="3">3 Proficient</option>
+          <option value="4">4 Advanced</option><option value="5">5 Expert</option>
+        </select></label>
+        <label>Evidence<input id="assessEvidence" placeholder="Assessment reference"></label>
+        <button type="submit" data-perm-any="manage_learning complete_any">Record assessment</button>
+      </form>
+    </article>
   </section>
 
   <section id="credentials" class="view">
@@ -223,7 +268,7 @@
         <label>Verification code<input name="code" placeholder="Paste the code printed on the badge" required></label>
         <button type="submit">Verify</button>
       </form>
-      <div id="verifyResult" class="notice" hidden></div>
+      <div id="verifyResult" class="notice" aria-live="polite" hidden></div>
     </article>
     <div id="credentialCards" class="cards"></div>
   </section>
@@ -297,9 +342,23 @@
       <label>Prerequisite course codes<input name="prerequisite_codes" placeholder="SEC-101,ETH-101"></label>
       <label class="wide">Cover image<input id="courseThumbFile" type="file" accept="image/*"><small id="courseThumbName" class="muted"></small></label>
       <label class="wide">Or image URL<input name="thumbnail_url" placeholder="https://"></label>
+      <label class="wide">Thumbnail alternative text<input name="thumbnail_alt_text" placeholder="Describe the cover image for screen readers (required to publish with a thumbnail)"></label>
       <label class="wide">Legacy content URL<input name="content_url" placeholder="https://"></label>
     </div>
     <menu><button type="button" class="secondary" data-action="close-dialog" data-dialog="courseDialog">Cancel</button><button type="submit">Save course</button></menu>
+  </form>
+</dialog>
+
+<dialog id="skillDialog" aria-labelledby="skillDialogTitle">
+  <form data-form="skill">
+    <h2 id="skillDialogTitle">New skill</h2>
+    <div class="form-grid">
+      <label>Code<input name="code" required placeholder="SEC-AWARENESS"></label>
+      <label>Name<input name="name" required></label>
+      <label>Category<input name="category" placeholder="Security"></label>
+      <label class="wide">Description<textarea name="description" rows="3"></textarea></label>
+    </div>
+    <menu><button type="button" class="secondary" data-action="close-dialog" data-dialog="skillDialog">Cancel</button><button type="submit">Save skill</button></menu>
   </form>
 </dialog>
 
@@ -338,6 +397,8 @@
         <label>Upload video<input id="lessonVideoFile" type="file" accept="video/*"></label>
         <small id="lessonVideoName" class="muted">Uploaded videos play from this site; external video URLs are blocked by the content security policy.</small>
       </div>
+      <label class="wide" data-show-for="video youtube">Alternative text<input name="alt_text" placeholder="Short description of the media (publish gate alternative to a transcript)"></label>
+      <label class="wide" data-show-for="video youtube">Transcript<textarea name="transcript" rows="4" placeholder="Spoken text of the video. Required (or alternative text) before this course can be published."></textarea></label>
     </div>
     <menu><button type="button" class="secondary" data-action="close-dialog" data-dialog="lessonDialog">Cancel</button><button type="submit">Save lesson</button></menu>
   </form>

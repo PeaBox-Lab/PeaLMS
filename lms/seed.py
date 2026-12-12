@@ -121,15 +121,17 @@ def _module(conn, course_code, title, summary, position):
 
 
 def _lesson(conn, module_id, course_code, title, lesson_type, content="",
-            minutes=0, position=0, required=1, pass_score=70):
+            minutes=0, position=0, required=1, pass_score=70,
+            alt_text="", transcript=""):
     cur = conn.execute(
         """
         INSERT INTO lessons(module_id,course_code,title,lesson_type,content,
-                            duration_minutes,position,is_required,quiz_pass_score)
-        VALUES(?,?,?,?,?,?,?,?,?)
+                            duration_minutes,position,is_required,quiz_pass_score,
+                            alt_text,transcript)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)
         """,
         (module_id, course_code, title, lesson_type, content, minutes, position,
-         1 if required else 0, pass_score),
+         1 if required else 0, pass_score, alt_text, transcript),
     )
     return int(cur.lastrowid)
 
@@ -177,7 +179,12 @@ def _seed_content(conn) -> bool:
         _lesson(conn, first, "SEC-101", "Why security matters", "text",
                 SECURITY_TEXT, 6, 1)
         _lesson(conn, first, "SEC-101", "Phishing in three minutes", "youtube",
-                "aqz-KE-bpKQ", 3, 2)
+                "aqz-KE-bpKQ", 3, 2, transcript=(
+                    "Narrator: Attackers target people, not just systems. "
+                    "A typical phishing message creates urgency, imitates a "
+                    "trusted sender, and pushes one careless click. The safe "
+                    "response is always to stop, report through the incident "
+                    "portal, and never enter credentials from the message."))
         second = _module(conn, "SEC-101", "Putting it into practice",
                          "Report incidents and check your knowledge.", 2)
         _lesson(conn, second, "SEC-101", "Reporting an incident", "text",
@@ -220,7 +227,12 @@ def _seed_content(conn) -> bool:
         _lesson(conn, module, "ENG-201", "OWASP Top 10 reference", "link",
                 "https://owasp.org/www-project-top-ten/", 4, 2)
         _lesson(conn, module, "ENG-201", "Secure coding habits", "youtube",
-                "aqz-KE-bpKQ", 3, 3)
+                "aqz-KE-bpKQ", 3, 3, transcript=(
+                    "Narrator: Secure coding habits are small, repeatable "
+                    "checks. Validate every input, prefer safe framework "
+                    "defaults, parameterise database queries, encode output, "
+                    "and review authentication and access control before "
+                    "release. Treat the OWASP Top 10 as a review checklist."))
 
     if "MGR-101" in pending:
         module = _module(conn, "MGR-101", "Leading learning",
@@ -332,6 +344,45 @@ def _seed_engagement(conn) -> bool:
     return True
 
 
+def _seed_skills(conn) -> bool:
+    """Seed the skills taxonomy without overwriting operator-created skills."""
+    if conn.execute("SELECT COUNT(*) FROM skills").fetchone()[0]:
+        return False
+    courses = {r["course_code"] for r in conn.execute("SELECT course_code FROM courses")}
+    if not courses:
+        return False
+    taxonomy = [
+        ("SEC-AWARENESS", "Security awareness", "Recognise threats and respond safely.", "Security"),
+        ("SEC-ENGINEERING", "Secure engineering", "Build software with secure defaults.", "Engineering"),
+        ("ETHICS", "Ethics and conduct", "Apply the code of conduct to daily decisions.", "Compliance"),
+        ("COACHING", "Manager coaching", "Support team learning through coaching conversations.", "Leadership"),
+    ]
+    skill_ids = {}
+    for code, name, description, category in taxonomy:
+        cur = conn.execute(
+            "INSERT INTO skills(code,name,description,category) VALUES(?,?,?,?)",
+            (code, name, description, category),
+        )
+        skill_ids[code] = int(cur.lastrowid)
+    mappings = [
+        ("SEC-101", "SEC-AWARENESS", 2),
+        ("ENG-201", "SEC-ENGINEERING", 3),
+        ("ENG-201", "SEC-AWARENESS", 1),
+        ("ETH-101", "ETHICS", 2),
+        ("MGR-101", "COACHING", 3),
+    ]
+    for course_code, skill_code, target in mappings:
+        if course_code in courses and skill_code in skill_ids:
+            conn.execute(
+                "INSERT OR IGNORE INTO course_skills(course_code,skill_id,target_level) "
+                "VALUES(?,?,?)",
+                (course_code, skill_ids[skill_code], target),
+            )
+    record("SampleSkillsSeeded", "system", "platform", "seed",
+           {"skills": len(skill_ids)}, conn=conn)
+    return True
+
+
 def seed():
     seeded = False
     with connection() as conn:
@@ -377,10 +428,12 @@ def seed():
 
         seeded_content = _seed_content(conn)
         seeded_engagement = _seed_engagement(conn)
-        if seeded or seeded_content or seeded_engagement:
+        seeded_skills = _seed_skills(conn)
+        if seeded or seeded_content or seeded_engagement or seeded_skills:
             record('SampleDataSeeded', 'system', 'platform', 'seed',
                    {'employees': 4, 'courses': 4, 'content': seeded_content,
-                    'engagement': seeded_engagement}, conn=conn)
+                    'engagement': seeded_engagement, 'skills': seeded_skills},
+                   conn=conn)
 
     apply_policies(actor='system')
     return seeded

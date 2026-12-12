@@ -26,6 +26,8 @@ const state = {
   importSnapshot: null,
   videoRefreshTimer: null,
   authMode: 'demo',
+  demoEnabled: true,
+  skills: null,
   jobs: null,
   outbox: null,
 };
@@ -83,10 +85,22 @@ function toast(message, isError = false) {
   el.textContent = message;
   el.classList.toggle('error', isError);
   el.classList.add('show');
+  // Announce errors once (assertive SR-only region); the visible toast is
+  // polite for successes and hidden from AT while an error is shown.
+  el.setAttribute('aria-hidden', isError ? 'true' : 'false');
   const alert = $('#alertToast');
   if (alert) alert.textContent = isError ? message : '';
   clearTimeout(toast._timer);
   toast._timer = setTimeout(() => el.classList.remove('show'), 4000);
+}
+
+function downloadJson(data, filename) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
 function authHeaders() {
@@ -136,7 +150,7 @@ async function createSession(role, actor) {
 }
 
 async function refreshSession({ reload = true } = {}) {
-  if (state.authMode === 'proxy') {
+  if (state.authMode === 'proxy' || !state.demoEnabled) {
     state.token = '';
   } else {
     const role = $('#role').value;
@@ -153,7 +167,7 @@ async function refreshSession({ reload = true } = {}) {
   const me = await api('/api/v1/me');
   if (!isCurrent(generation)) return;
   state.me = me;
-  if (state.authMode === 'proxy') {
+  if (state.authMode === 'proxy' || !state.demoEnabled) {
     $('#role').value = me.session_role || me.role || 'learner';
     $('#actor').value = me.employee_id || '';
   }
@@ -186,7 +200,8 @@ async function refreshSession({ reload = true } = {}) {
 
 function applyPermissions() {
   const demoControls = $('#demoControls');
-  if (demoControls) demoControls.hidden = state.authMode === 'proxy';
+  if (demoControls) demoControls.hidden =
+    state.authMode === 'proxy' || !state.demoEnabled;
   $$('[data-perm]').forEach((el) => {
     const allowed = can(el.dataset.perm);
     el.hidden = !allowed;
@@ -249,7 +264,7 @@ function statusTag(value) {
 
 function table(headers, rows) {
   if (!rows.length) return '<div class="empty">Nothing to show.</div>';
-  return `<div class="table-wrap"><table><thead><tr>${headers.map((h) => `<th scope="col">${esc(h)}</th>`).join('')}</tr></thead>` +
+  return `<div class="table-wrap" tabindex="0"><table><thead><tr>${headers.map((h) => `<th scope="col">${esc(h)}</th>`).join('')}</tr></thead>` +
     `<tbody>${rows.map((cells) => `<tr>${cells.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 
@@ -529,7 +544,7 @@ function renderCourse() {
         </div>
         ${progress.required_lessons ? progressBar(progress.percent, `${progress.completed_required}/${progress.required_lessons} required lessons`) : ''}
         ${assignment ? `<div class="meta">${statusTag(assignment.status)}${assignment.due_date ? `<span class="tag">Due ${esc(assignment.due_date)}</span>` : ''}${assignment.recert_due_date ? `<span class="tag">Recertify by ${esc(assignment.recert_due_date)}</span>` : ''}</div>` : ''}
-        <div class="actions">${enroll}${admin ? `<button type="button" class="secondary" data-action="edit-course">Edit details</button>` : ''}</div>
+        <div class="actions">${enroll}${admin ? `<button type="button" class="secondary" data-action="edit-course">Edit details</button><button type="button" class="secondary" data-action="export-package" data-course="${esc(course.course_code)}">Export package</button>` : ''}</div>
       </div>
     </article>
     <div class="course-about">
@@ -539,6 +554,8 @@ function renderCourse() {
         ${objectives ? `<h3>What you will learn</h3>${objectives}` : ''}
         ${prerequisites}
         ${tags ? `<div class="meta">${tags}</div>` : ''}
+        <div id="courseSkillsMount"></div>
+        <div id="a11yMount"></div>
       </article>
     </div>
     <div class="course-layout">
@@ -552,6 +569,30 @@ function renderCourse() {
       </aside>
     </div>`;
   hydrate(host);
+  loadCourseExtras(course.course_code, admin);
+}
+
+async function loadCourseExtras(courseCode, admin) {
+  const generation = sessionGeneration;
+  try {
+    const mapped = await api('/api/v1/courses/' + encodeURIComponent(courseCode) + '/skills');
+    if (!isCurrent(generation)) return;
+    const mount = $('#courseSkillsMount');
+    if (mount && mapped.length) {
+      mount.innerHTML = `<h3>Skills developed</h3><div class="meta">${mapped.map((item) =>
+        `<span class="tag">${esc(item.skill_name)} · level ${esc(item.target_level)}/5</span>`).join(' ')}</div>`;
+    }
+    if (admin) {
+      const report = await api('/api/v1/courses/' + encodeURIComponent(courseCode) + '/accessibility');
+      if (!isCurrent(generation)) return;
+      const a11y = $('#a11yMount');
+      if (a11y) {
+        a11y.innerHTML = report.publishable
+          ? `<p class="meta-line">Accessibility gate: passed${report.warnings.length ? ` (${report.warnings.length} warning(s))` : ''}.</p>`
+          : `<div class="notice"><strong>Accessibility gate blocks publishing:</strong><ul>${report.errors.map((item) => `<li>${esc(item.message)}</li>`).join('')}</ul></div>`;
+      }
+    }
+  } catch (_) { /* extras are advisory; core course view already rendered */ }
 }
 
 function playerShell(module, lesson, body, done) {
@@ -614,6 +655,11 @@ async function renderPlayer(generation = null) {
   } else if (lesson.type === 'quiz') {
     await renderQuiz(lesson, module, done, token);
     return;
+  }
+  if (lesson.transcript) {
+    body += `<details class="transcript"><summary>Transcript</summary><p class="prewrap">${esc(lesson.transcript)}</p></details>`;
+  } else if (lesson.alt_text) {
+    body += `<p class="muted">${esc(lesson.alt_text)}</p>`;
   }
   if (token !== playerGeneration) return;
   mount.innerHTML = playerShell(module, lesson, body, done);
@@ -767,6 +813,7 @@ function openCourseDialog(course = null) {
       description: course.description, objectives: course.objectives,
       tags: course.tags, prerequisite_codes: course.prerequisite_codes,
       thumbnail_url: course.thumbnail_media_id ? '' : (course.thumbnail_url || ''),
+      thumbnail_alt_text: course.thumbnail_alt_text || '',
       thumbnail_media_id: course.thumbnail_media_id || '',
       content_url: course.content_url || '',
     });
@@ -804,6 +851,8 @@ function openLessonDialog(moduleId, lesson = null) {
   form.is_required.checked = lesson ? Boolean(lesson.is_required) : true;
   form.quiz_pass_score.value = lesson && lesson.quiz_pass_score != null ? lesson.quiz_pass_score : 70;
   form.content.value = lesson && ['text', 'quiz'].includes(lesson.type) ? (lesson.content || '') : '';
+  form.alt_text.value = lesson ? (lesson.alt_text || '') : '';
+  form.transcript.value = lesson ? (lesson.transcript || '') : '';
   form.url_content.value = lesson && ['youtube', 'link'].includes(lesson.type)
     ? (lesson.content || '')
     : (lesson && lesson.type === 'video' && !lesson.media_id ? (lesson.content || '') : '');
@@ -1316,7 +1365,7 @@ async function loadGradebook() {
     ]);
     const grades = table(['Course', 'Status', 'Final grade', 'Evidence', 'Source'], gradeRows);
     const badgeRows = (data.badges || []).map((badge) => [
-      `<span class="badge-icon">${esc(badgeGlyph(badge.icon))}</span><strong>${esc(badge.title)}</strong>`,
+      `<span class="badge-icon" aria-hidden="true">${esc(badgeGlyph(badge.icon))}</span><strong>${esc(badge.title)}</strong>`,
       esc(badge.source),
       esc((badge.awarded_at || '').slice(0, 16).replace('T', ' ')),
       `<code class="credential-code">${esc(badge.verification_code)}</code>`,
@@ -1330,6 +1379,86 @@ async function loadGradebook() {
       <article><h2>Earned credentials</h2>${badges}</article>
       <article><h2>Learning paths</h2>${table(['Path', 'Courses', 'Progress', 'Next'], pathRows)}</article>`;
     $('#gradebookMeta').textContent = `${data.grades.length} course grade(s) · ${data.badges.length} credential(s)`;
+  } catch (error) {
+    if (isCurrent(generation)) toast(error.message, true);
+  }
+}
+
+async function loadSkills() {
+  const generation = sessionGeneration;
+  try {
+    const options = await learnerOptions();
+    if (!isCurrent(generation)) return;
+    const select = $('#skillsLearner');
+    const previous = select.value;
+    select.innerHTML = options.map((item) =>
+      `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('');
+    select.disabled = options.length === 1;
+    if (previous && options.some((item) => item.id === previous)) select.value = previous;
+    const learnerId = select.value || (options[0] && options[0].id) || state.actor;
+    const [taxonomy, profile, reviews, teamGaps, courses] = await Promise.all([
+      api('/api/v1/skills?active_only=true'),
+      api('/api/v1/employees/' + encodeURIComponent(learnerId) + '/skills'),
+      api('/api/v1/review-queue?employee_id=' + encodeURIComponent(learnerId)),
+      api('/api/v1/skills/team-gaps').catch(() => null),
+      api('/api/v1/courses').catch(() => []),
+    ]);
+    if (!isCurrent(generation)) return;
+    state.skills = taxonomy;
+    const levelOf = (item) => `${esc(item.level)}/5 ${esc(item.level_name || '')}`;
+    const profileRows = (profile.skills || []).map((item) => [
+      `<strong>${esc(item.skill_name)}</strong><br><small>${esc(item.skill_code)}</small>`,
+      levelOf(item), esc(item.source), esc(item.evidence || '—'),
+    ]);
+    const gapRows = (profile.gaps.skills || []).map((item) => [
+      `<strong>${esc(item.skill_name)}</strong><br><small>${esc(item.skill_code)}</small>`,
+      `${esc(item.current_level)}/5 → ${esc(item.target_level)}/5`,
+      item.status === 'met' ? '<span class="tag green">Met</span>' : '<span class="tag amber">Gap</span>',
+      item.recommended_courses && item.recommended_courses.length
+        ? item.recommended_courses.map((c) => `<span class="tag">${esc(c.course_code)}</span>`).join(' ')
+        : '—',
+    ]);
+    const reviewRows = (reviews.due || []).map((item) => [
+      `<strong>${esc(item.lesson_title)}</strong><br><small>${esc(item.course_title)} (${esc(item.course_code)})</small>`,
+      esc(item.repetitions),
+      esc((item.due_at || '').slice(0, 10)),
+      `<button type="button" class="small" data-action="open-course" data-course="${esc(item.course_code)}">Review quiz</button>`,
+    ]);
+    const summary = profile.gaps.summary || {};
+    let teamHtml = '';
+    if (teamGaps && teamGaps.employee_count > 1 && (teamGaps.gaps || []).length) {
+      const rows = teamGaps.gaps.map((item) => [
+        `<strong>${esc(item.skill_name)}</strong><br><small>${esc(item.skill_code)}</small>`,
+        esc(item.with_gap + '/' + item.tracked),
+        esc(item.average_gap),
+      ]);
+      teamHtml = `<article><h2>Team skill gaps (${esc(teamGaps.employee_count)} people)</h2>${table(['Skill', 'Employees with a gap', 'Average gap (levels)'], rows)}<p class="meta-line">For coaching conversations — every gap traces to an assigned course and target level.</p></article>`;
+    }
+    $('#skillsBody').innerHTML = `
+      <article><h2>Proficiency evidence</h2>
+        ${profile.skills.length ? table(['Skill', 'Level', 'Source', 'Evidence'], profileRows) : '<div class="empty">No proficiency recorded yet. Completing a mapped course awards its target level.</div>'}
+      </article>
+      <article><h2>Skill gaps</h2>
+        <p class="meta-line">${esc(summary.met || 0)}/${esc(summary.skills_tracked || 0)} skills at target (${esc(summary.coverage_percent || 0)}% coverage)</p>
+        ${gapRows.length ? table(['Skill', 'Current → target', 'Status', 'Recommended next course'], gapRows) : '<div class="empty">No skill targets from assigned courses yet.</div>'}
+      </article>
+      <article><h2>Retrieval reviews due</h2>
+        ${reviewRows.length ? table(['Lesson', 'Repetitions', 'Due', ''], reviewRows) : '<div class="empty">Nothing due. Passing a quiz schedules the next review.</div>'}
+      </article>
+      ${teamHtml}`;
+    const taxonomyRows = (taxonomy || []).map((item) => [
+      `<strong>${esc(item.name)}</strong><br><small>${esc(item.code)}</small>`,
+      esc(item.category || '—'), esc(item.course_count), esc(item.learner_count),
+    ]);
+    $('#taxonomyBody').innerHTML = taxonomyRows.length
+      ? table(['Skill', 'Category', 'Courses mapped', 'Learners with evidence'], taxonomyRows)
+      : '<div class="empty">No skills defined yet.</div>';
+    const skillOptions = (taxonomy || []).map((item) =>
+      `<option value="${esc(item.id)}">${esc(item.name)} (${esc(item.code)})</option>`).join('');
+    $('#mapSkill').innerHTML = skillOptions;
+    $('#assessSkill').innerHTML = skillOptions;
+    $('#mapCourse').innerHTML = (courses || []).map((course) =>
+      `<option value="${esc(course.course_code)}">${esc(course.course_code)} — ${esc(course.title)}</option>`).join('');
   } catch (error) {
     if (isCurrent(generation)) toast(error.message, true);
   }
@@ -1365,7 +1494,7 @@ async function loadCredentials() {
              <button type="submit">Award manually</button></form>`
         : '';
       return `<article class="card">
-        <div class="meta"><span class="badge-icon">${esc(badgeGlyph(badge.icon))}</span>
+        <div class="meta"><span class="badge-icon" aria-hidden="true">${esc(badgeGlyph(badge.icon))}</span>
           <span class="tag">${esc(badge.criteria_title)}</span>
           ${award ? '<span class="tag green">Earned</span>' : ''}</div>
         <h3>${esc(badge.title)}</h3><p>${esc(badge.description || '')}</p>
@@ -1560,6 +1689,7 @@ const VIEW_LOADERS = {
   paths: loadPaths,
   gradebook: loadGradebook,
   credentials: loadCredentials,
+  skills: loadSkills,
   cohorts: loadCohorts,
   discussions: loadDiscussions,
   team: loadTeam,
@@ -1596,6 +1726,10 @@ function showView(name, push = true) {
     push = true;
   }
   activateView(name, push);
+  // Move focus to the new view (audit fix, v0.6.0) so keyboard and
+  // screen-reader users land at the content, not stranded on the nav.
+  const main = $('#main');
+  if (main) main.focus({ preventScroll: true });
   return loadView(name);
 }
 
@@ -1614,8 +1748,16 @@ function routeFromHash(force = false) {
   if (!raw || raw === 'main') return;
   const [kind, value] = raw.split('/');
   if (kind === 'course' && value) {
-    openCourse(decodeURIComponent(value));
-    return;
+    let code = value;
+    try {
+      code = decodeURIComponent(value);
+    } catch (_) {
+      code = ''; // malformed percent-escape in a crafted/bookmarked hash
+    }
+    if (code) {
+      openCourse(code);
+      return;
+    }
   }
   const button = $(`nav button[data-view="${kind}"]`);
   const target = button && !button.hidden ? kind : 'dashboard';
@@ -1744,6 +1886,14 @@ document.addEventListener('click', async (event) => {
       openCourseDialog(null);
     } else if (action === 'edit-course') {
       openCourseDialog(state.course);
+    } else if (action === 'export-package') {
+      const pack = await api('/api/v1/courses/' + encodeURIComponent(target.dataset.course) + '/package');
+      downloadJson(pack, target.dataset.course + '-package.json');
+      toast('Signed course package exported');
+    } else if (action === 'export-gradebook') {
+      const data = await api('/api/v1/reports/gradebook-export');
+      downloadJson(data, 'gradebook-export.json');
+      toast('Gradebook evidence exported');
     } else if (action === 'new-module') {
       openModuleDialog(null);
     } else if (action === 'edit-module') {
@@ -1948,6 +2098,7 @@ document.addEventListener('submit', async (event) => {
         objectives: data.objectives, tags: data.tags,
         prerequisite_codes: data.prerequisite_codes,
         thumbnail_url: data.thumbnail_url || '',
+        thumbnail_alt_text: data.thumbnail_alt_text || '',
         content_url: data.content_url || '',
       };
       if (data.thumbnail_media_id) payload.thumbnail_media_id = Number(data.thumbnail_media_id);
@@ -1964,6 +2115,18 @@ document.addEventListener('submit', async (event) => {
       if (original && state.course && state.course.course_code === original) {
         await openCourse(original, state.lessonId);
       }
+    } else if (kind === 'skill') {
+      const data = formData(form);
+      await api('/api/v1/skills', {
+        method: 'POST',
+        body: JSON.stringify({
+          code: data.code, name: data.name, category: data.category,
+          description: data.description,
+        }),
+      });
+      closeDialog('skillDialog');
+      toast('Skill created');
+      if (state.view === 'skills') await loadSkills();
     } else if (kind === 'module') {
       const data = formData(form);
       const payload = { title: data.title, summary: data.summary };
@@ -1989,6 +2152,10 @@ document.addEventListener('submit', async (event) => {
       };
       if (type === 'text' || type === 'quiz') payload.content = data.content;
       else if (type === 'youtube' || type === 'link') payload.content = data.url_content;
+      if (type === 'video' || type === 'youtube') {
+        payload.alt_text = data.alt_text || '';
+        payload.transcript = data.transcript || '';
+      }
       else if (type === 'video') {
         if (data.media_id) payload.media_id = Number(data.media_id);
         if (data.url_content) payload.content = data.url_content;
@@ -2177,6 +2344,54 @@ $('#auditFilter').addEventListener('submit', (event) => {
 
 $('#learnerSelect').addEventListener('change', () => loadLearning());
 $('#gradebookLearner').addEventListener('change', () => loadGradebook());
+$('#skillsLearner').addEventListener('change', () => loadSkills());
+$('#packageFile').addEventListener('change', async (event) => {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = '';
+  if (!file) return;
+  try {
+    const pack = JSON.parse(await file.text());
+    const result = await api('/api/v1/packages/import', {
+      method: 'POST', body: JSON.stringify(pack),
+    });
+    toast(result.deduplicated
+      ? `Package already imported (${result.course_code})`
+      : `Package imported as draft: ${result.course_code}`);
+    await loadCatalog();
+  } catch (error) {
+    toast(error.message, true);
+  }
+});
+$('#mapSkillForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    await api('/api/v1/courses/' + encodeURIComponent($('#mapCourse').value) + '/skills', {
+      method: 'POST',
+      body: JSON.stringify({
+        skill_id: Number($('#mapSkill').value),
+        target_level: Number($('#mapLevel').value),
+      }),
+    });
+    toast('Skill mapped to course');
+    await loadSkills();
+  } catch (error) { toast(error.message, true); }
+});
+$('#assessSkillForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    await api('/api/v1/employees/' + encodeURIComponent($('#skillsLearner').value) + '/skills', {
+      method: 'POST',
+      body: JSON.stringify({
+        skill_id: Number($('#assessSkill').value),
+        level: Number($('#assessLevel').value),
+        evidence: $('#assessEvidence').value,
+        source: 'assessment',
+      }),
+    });
+    toast('Skill assessment recorded');
+    await loadSkills();
+  } catch (error) { toast(error.message, true); }
+});
 $('#discussionCourse').addEventListener('change', () => loadDiscussions());
 
 $('#verifyForm').addEventListener('submit', async (event) => {
@@ -2218,13 +2433,14 @@ $('#actor').addEventListener('change', () => {
     const meta = await api('/api/v1/meta');
     $('#version').textContent = 'v' + health.version;
     state.authMode = meta.auth_mode || 'demo';
+    state.demoEnabled = meta.demo_mode !== false;
     applyPermissions();
     const attributeSelect = $('#policyDialog form [name=attribute]');
     if (attributeSelect && meta.policy_attributes) {
       attributeSelect.innerHTML = meta.policy_attributes.map((name) =>
         `<option>${esc(name)}</option>`).join('');
     }
-    if (state.authMode !== 'proxy') {
+    if (state.authMode !== 'proxy' && state.demoEnabled) {
       $('#role').value = 'platform_admin';
       $('#actor').value = ROLE_DEFAULTS.platform_admin;
     }

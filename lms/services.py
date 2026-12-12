@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
+from urllib.parse import urlparse
 
 from .audit import record
 from .db import connection, row, rows
@@ -225,6 +226,19 @@ def create_course(data, actor="admin"):
         thumbnail_media_id = None
     else:
         thumbnail_media_id = int(thumbnail_media_id)
+    # Audit fix (v0.6.0): validate URLs on create like update_course does, so
+    # a stored javascript:/data: thumbnail cannot reach catalogue viewers.
+    for field in ("thumbnail_url", "content_url"):
+        raw = str(data.get(field, "") or "").strip()
+        if raw:
+            parsed = urlparse(raw)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise ValueError(f"{field} must be an http(s) URL")
+    prerequisites = [item.strip().upper()
+                     for item in str(data.get("prerequisite_codes", "")).split(",")
+                     if item.strip()]
+    if code in prerequisites:
+        raise ValueError("A course cannot be its own prerequisite")
     values = (
         code, title, str(data.get("description", "")), str(data.get("category", "General")),
         duration, 1 if data.get("mandatory") else 0, str(data.get("version", "1.0")),
@@ -232,8 +246,8 @@ def create_course(data, actor="admin"):
         str(data.get("summary", "")), level, str(data.get("language", "en")),
         str(data.get("thumbnail_url", "")), thumbnail_media_id,
         str(data.get("author", "")), str(data.get("objectives", "")),
-        str(data.get("tags", "")), status, str(data.get("prerequisite_codes", "")),
-        actor,
+        str(data.get("tags", "")), status, ",".join(prerequisites),
+        str(data.get("thumbnail_alt_text", "")), actor,
     )
     with connection() as conn:
         if thumbnail_media_id is not None:
@@ -242,14 +256,19 @@ def create_course(data, actor="admin"):
             ).fetchone()
             if not thumb or thumb["kind"] != "image":
                 raise ValueError("thumbnail_media_id must reference an uploaded image")
+        for prerequisite in prerequisites:
+            if not conn.execute(
+                "SELECT 1 FROM courses WHERE course_code=?", (prerequisite,)
+            ).fetchone():
+                raise ValueError(f"Unknown prerequisite course: {prerequisite}")
         conn.execute(
             """
             INSERT INTO courses
               (course_code,title,description,category,duration_minutes,mandatory,
                version,recertification_days,passing_score,content_url,summary,level,
                language,thumbnail_url,thumbnail_media_id,author,objectives,tags,
-               status,prerequisite_codes,updated_by)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               status,prerequisite_codes,thumbnail_alt_text,updated_by)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             values,
         )
@@ -324,7 +343,10 @@ def policy_matches(emp, policy, conn=None) -> bool:
         values = [str(item.get(field, "")).lower()
                   for item in engagement.cohorts_for_employee(emp["employee_id"], conn)]
         if operator in ("not_equals", "not_contains", "not_in"):
-            return all(not _match_policy_value(value, expected, operator[3:])
+            # Audit fix (v0.6.0): strip the 4-char "not_" prefix. The old
+            # operator[3:] produced "_equals" etc., matched nothing, and made
+            # every negative cohort rule match every employee.
+            return all(not _match_policy_value(value, expected, operator[4:])
                        for value in values)
         return any(_match_policy_value(value, expected, operator) for value in values)
     actual = str(emp.get(attribute, "") or "").strip().lower()
@@ -348,26 +370,39 @@ def apply_policies(employee_ids=None, actor="system", conn=None):
             for pol in policies:
                 if not policy_matches(emp, pol, db):
                     continue
-                exists = db.execute(
-                    "SELECT 1 FROM assignments WHERE employee_id=? AND course_code=? LIMIT 1",
+                course_row = courses.get(pol["course_code"]) or {}
+                if course_row.get("status") != "published" or not course_row.get("active"):
+                    continue  # never assign draft/archived/inactive courses
+                latest = db.execute(
+                    "SELECT * FROM assignments WHERE employee_id=? AND course_code=? "
+                    "ORDER BY cycle DESC LIMIT 1",
                     (emp["employee_id"], pol["course_code"]),
                 ).fetchone()
-                if exists:
+                if latest and latest["status"] in ACTIVE_STATUSES:
                     continue
+                # Audit fix (v0.6.0): start the next cycle for closed
+                # assignments instead of silently skipping them forever.
+                cycle = (int(latest["cycle"]) + 1) if latest else 1
+                if cycle > 1:
+                    db.execute(
+                        "DELETE FROM lesson_progress WHERE employee_id=? AND lesson_id IN "
+                        "(SELECT id FROM lessons WHERE course_code=?)",
+                        (emp["employee_id"], pol["course_code"]),
+                    )
                 due = (today() + timedelta(days=int(pol["due_days"]))).isoformat()
                 cur = db.execute(
                     """
                     INSERT INTO assignments(employee_id,course_code,cycle,due_date,assignment_source,policy_id)
-                    VALUES(?,?,1,?,'policy',?)
+                    VALUES(?,?,?,?,'policy',?)
                     """,
-                    (emp["employee_id"], pol["course_code"], due, pol["id"]),
+                    (emp["employee_id"], pol["course_code"], cycle, due, pol["id"]),
                 )
                 if not cur.rowcount:
                     continue
                 created += 1
                 entity = f"{emp['employee_id']}:{pol['course_code']}"
                 record("AssignmentCreated", actor, "assignment", entity,
-                       {"policy_id": pol["id"], "due_date": due, "cycle": 1}, conn=db)
+                       {"policy_id": pol["id"], "due_date": due, "cycle": cycle}, conn=db)
                 course = courses.get(pol["course_code"], {})
                 notifications.queue(
                     db, emp["employee_id"], "assignment_created",
@@ -415,6 +450,10 @@ def assign_course(employee_id, course_code, due_days=30, actor="admin", conn=Non
         ).fetchone()
         if not course:
             raise ValueError(f"Unknown course: {course_code}")
+        # Audit fix (v0.6.0): only published, active courses can be assigned
+        # (manual, policy, path and self-enrol all funnel through here).
+        if course["status"] != "published" or not course["active"]:
+            raise ValueError("Only published, active courses can be assigned")
         latest = _latest_assignment(db, employee_id, course_code)
         if latest and latest["status"] in ACTIVE_STATUSES:
             raise ValueError("An active assignment already exists for this employee and course")
@@ -516,7 +555,12 @@ def complete_assignment(employee_id, course_code, score=None, actor=None):
         record(
             "LearningCompleted" if status == "completed" else "LearningFailed",
             actor, "assignment", entity,
-            {"score": score, "cycle": assignment["cycle"], "recert_due_date": recert_due},
+            {"score": score, "cycle": assignment["cycle"], "recert_due_date": recert_due,
+             # Explicit unscored completion (text-only courses complete via
+             # lessons with no quiz score; privileged callers may also record
+             # legacy credit). Flagged so the override is never silent.
+             "score_override": bool(status == "completed" and score is None
+                                    and passing is not None)},
             conn=conn,
         )
         if status == "completed" and employee and course:
@@ -599,6 +643,10 @@ def exempt_assignment(employee_id, course_code, reason, actor):
 
 def extend_due_date(employee_id, course_code, due_date, actor):
     new_due = _parse_date(due_date, "due_date")
+    # Audit fix (v0.6.0): bound extensions like every other due-date path
+    # instead of accepting dates such as 9999-01-01.
+    if not (today() - timedelta(days=365) <= new_due <= today() + timedelta(days=3650)):
+        raise ValueError("due_date must be within one year in the past and ten years ahead")
     with connection() as conn:
         assignment = _latest_assignment(conn, employee_id, course_code)
         if not assignment:

@@ -187,22 +187,24 @@ def _record_delivery(conn, item: dict, status: str, attempts: int, error: str,
     )
 
 
-def deliver(transport=None, *, limit=100, max_attempts=None) -> int:
-    """Deliver due notifications with bounded retries and a dead-letter trail.
+def _claim_due(limit: int, now: str) -> list[dict]:
+    """Atomically claim due rows (audit fix, v0.6.0).
 
-    ``transport`` receives ``(notification_dict)`` and may raise to signal a
-    failure. Without an explicit transport, SMTP is used when configured and a
-    structured log transport is used otherwise.
+    Rows move ``queued -> sending`` under ``BEGIN IMMEDIATE`` with the attempt
+    counted at claim time, so concurrent deliverers cannot send the same row.
+    Claims older than ten minutes (crashed deliverer) are reclaimed to
+    ``queued`` on the next sweep.
     """
-    settings = get_settings()
-    transport = transport or (
-        email_transport.smtp_transport if settings.smtp_enabled else _log_transport
-    )
-    transport_name = getattr(transport, "__name__", "custom")
-    maximum = int(max_attempts or settings.smtp_max_attempts)
-    now = _now()
+    stale = (datetime.now(timezone.utc) - timedelta(seconds=600)).isoformat()
+    claimed: list[dict] = []
     with connection() as conn:
-        queued = [dict(r) for r in conn.execute(
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "UPDATE notifications SET status='queued', claimed_at=NULL "
+            "WHERE status='sending' AND claimed_at<=?",
+            (stale,),
+        )
+        due = conn.execute(
             """
             SELECT * FROM notifications
             WHERE status='queued'
@@ -210,17 +212,59 @@ def deliver(transport=None, *, limit=100, max_attempts=None) -> int:
             ORDER BY id LIMIT ?
             """,
             (now, int(limit)),
-        ).fetchall()]
+        ).fetchall()
+        for item in due:
+            attempts = int(item["attempts"] or 0) + 1
+            updated = conn.execute(
+                "UPDATE notifications SET status='sending', claimed_at=?, attempts=? "
+                "WHERE id=? AND status='queued'",
+                (now, attempts, item["id"]),
+            )
+            if updated.rowcount:
+                claimed_item = dict(item)
+                claimed_item["attempts"] = attempts
+                claimed.append(claimed_item)
+        conn.commit()
+    return claimed
+
+
+def deliver(transport=None, *, limit=100, max_attempts=None) -> int:
+    """Deliver due notifications with bounded retries and a dead-letter trail.
+
+    ``transport`` receives ``(notification_dict)`` and may raise to signal a
+    failure. Without an explicit transport, SMTP is used when configured and a
+    structured log transport is used otherwise. Permanent failures (for
+    example a recipient with no work email) dead-letter immediately instead of
+    burning the retry budget.
+    """
+    settings = get_settings()
+    transport = transport or (
+        email_transport.smtp_transport if settings.smtp_enabled else _log_transport
+    )
+    transport_name = getattr(transport, "__name__", "custom")
+    maximum = int(max_attempts or settings.smtp_max_attempts)
+    claimed = _claim_due(int(limit), _now())
     delivered = 0
-    for item in queued:
-        attempts = int(item.get("attempts") or 0) + 1
+    for item in claimed:
+        attempts = int(item.get("attempts") or 0)
         error = ""
+        permanent = False
         try:
             transport(item)
+        except email_transport.PermanentDeliveryFailure as exc:
+            error = str(exc)
+            permanent = True
+            logger.warning("Notification delivery permanently failed id=%s: %s",
+                           item["id"], error)
         except Exception as exc:
             error = str(exc)
             logger.warning("Notification delivery failed id=%s: %s", item["id"], error)
-            if attempts >= maximum:
+        else:
+            status = "sent"
+            next_attempt = None
+            delivered += 1
+        if error:
+            if permanent or attempts >= maximum:
                 status = "dead"
                 next_attempt = None
             else:
@@ -229,19 +273,15 @@ def deliver(transport=None, *, limit=100, max_attempts=None) -> int:
                 next_attempt = (
                     datetime.now(timezone.utc) + timedelta(seconds=delay)
                 ).isoformat()
-        else:
-            status = "sent"
-            next_attempt = None
-            delivered += 1
         with connection() as conn:
             conn.execute(
                 """
                 UPDATE notifications
-                SET status=?, attempts=?, last_error=?, next_attempt_at=?, sent_at=?
-                WHERE id=?
+                SET status=?, last_error=?, next_attempt_at=?, sent_at=?, claimed_at=NULL
+                WHERE id=? AND status='sending'
                 """,
-                (status, attempts, error[:1000] or None, next_attempt,
-                 now if status == "sent" else None, item["id"]),
+                (status, error[:1000] or None, next_attempt,
+                 _now() if status == "sent" else None, item["id"]),
             )
             _record_delivery(
                 conn, item,

@@ -7,6 +7,7 @@ tests and embedding applications can reconfigure without reloading modules.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import secrets
 from dataclasses import dataclass, field
@@ -14,7 +15,7 @@ from pathlib import Path
 
 from .permissions import ROLE_PERMISSIONS
 
-VERSION = "0.5.0"
+VERSION = "0.7.0"
 PACKAGE_ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_ROOT.parent
 STATIC_DIR = PACKAGE_ROOT / "static"
@@ -105,6 +106,7 @@ class Settings:
     proxy_default_role: str = "learner"
     proxy_clock_skew_seconds: int = 300
     proxy_nonce_ttl_seconds: int = 300
+    media_signing_secret: str = ""
     smtp_host: str = ""
     smtp_port: int = 25
     smtp_username: str = ""
@@ -122,6 +124,13 @@ class Settings:
     def smtp_enabled(self) -> bool:
         return bool(self.smtp_host and self.smtp_from)
 
+    @property
+    def media_key(self) -> str:
+        """Dedicated media-signing key (v0.7.0), falling back to the session
+        secret for single-secret deployments. Rotating media links then does
+        not invalidate sessions, and vice versa."""
+        return self.media_signing_secret or self.session_secret
+
     def validate_binding(self) -> None:
         if self.demo_mode and not self.is_loopback and not self.allow_remote_demo:
             raise ValueError(
@@ -136,6 +145,20 @@ class Settings:
 
 
 
+def _proxy_secret(env: dict) -> str:
+    value = _env(env, "LMS_PROXY_SECRET", "")
+    if value and len(value) < 32:
+        raise ValueError("LMS_PROXY_SECRET must be at least 32 characters")
+    return value
+
+
+def _media_secret(env: dict) -> str:
+    value = _env(env, "LMS_MEDIA_SIGNING_SECRET", "")
+    if value and len(value) < 32:
+        raise ValueError("LMS_MEDIA_SIGNING_SECRET must be at least 32 characters")
+    return value
+
+
 def load_settings(env: dict | None = None) -> Settings:
     env = dict(os.environ if env is None else env)
     data_dir = Path(_env(env, "LMS_DATA_DIR", str(Path.home() / ".corporate-lms"))).expanduser()
@@ -148,6 +171,10 @@ def load_settings(env: dict | None = None) -> Settings:
         # Ephemeral secret: fine for demos and single-process deployments. A
         # multi-process deployment must set LMS_SESSION_SECRET explicitly.
         secret = secrets.token_hex(32)
+    elif len(secret) < 32:
+        # Audit fix (v0.6.0): a captured token is an offline oracle for a short
+        # HMAC secret; refuse to run with a brute-forceable one.
+        raise ValueError("LMS_SESSION_SECRET must be at least 32 characters")
     ttl = _int(env, "LMS_SESSION_TTL_SECONDS", 3600, minimum=60, maximum=86400)
     log_level = _env(env, "LMS_LOG_LEVEL", "INFO").upper()
     if log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
@@ -158,6 +185,15 @@ def load_settings(env: dict | None = None) -> Settings:
     proxy_default_role = _env(env, "LMS_PROXY_DEFAULT_ROLE", "learner")
     if proxy_default_role not in ROLE_PERMISSIONS:
         raise ValueError(f"LMS_PROXY_DEFAULT_ROLE must be a known role, got {proxy_default_role!r}")
+    # Fail fast on a mistyped proxy network instead of silently ignoring it at
+    # request time (audit fix, v0.6.0).
+    for network in _csv(env, "LMS_TRUSTED_PROXIES", "127.0.0.1/32,::1/128"):
+        try:
+            ipaddress.ip_network(network, strict=False)
+        except ValueError as exc:
+            raise ValueError(
+                f"LMS_TRUSTED_PROXIES entry {network!r} is not a valid CIDR"
+            ) from exc
     settings = Settings(
         host=_env(env, "LMS_HOST", "127.0.0.1"),
         port=_int(env, "LMS_PORT", 8080, minimum=1, maximum=65535),
@@ -175,7 +211,7 @@ def load_settings(env: dict | None = None) -> Settings:
         seed_on_start=_bool(env, "LMS_SEED_ON_START", True),
         static_dir=STATIC_DIR,
         auth_mode=auth_mode,
-        proxy_secret=_env(env, "LMS_PROXY_SECRET", ""),
+        proxy_secret=_proxy_secret(env),
         proxy_header=_env(env, "LMS_PROXY_IDENTITY_HEADER", "X-LMS-Identity"),
         proxy_trusted_proxies=_csv(
             env, "LMS_TRUSTED_PROXIES", "127.0.0.1/32,::1/128"
@@ -188,6 +224,7 @@ def load_settings(env: dict | None = None) -> Settings:
         proxy_nonce_ttl_seconds=_int(
             env, "LMS_PROXY_NONCE_TTL_SECONDS", 300, minimum=30, maximum=86400
         ),
+        media_signing_secret=_media_secret(env),
         smtp_host=_env(env, "LMS_SMTP_HOST", ""),
         smtp_port=_int(env, "LMS_SMTP_PORT", 25, minimum=1, maximum=65535),
         smtp_username=_env(env, "LMS_SMTP_USERNAME", ""),

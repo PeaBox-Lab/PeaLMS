@@ -13,7 +13,7 @@ changelog, release notes, security guidance and this document.
   third*. A capability that protects people data or makes compliance evidence
   trustworthy outranks a feature that only looks good in a demo.
 
-## Current state — v0.5.0
+## Current state — v0.7.0
 
 - Enterprise controls from v0.2.0: migrations, manager scoping, assignment
   lifecycle, certification cycles, notifications, reporting and HRIS import.
@@ -23,11 +23,24 @@ changelog, release notes, security guidance and this document.
   and certificates, course discussions and role-native views.
 - Pilot foundation from v0.5.0: signed proxy identity, durable job ledger and
   worker, SMTP outbox delivery with dead-letter evidence and an operations view.
+- Skills and mastery from v0.6.0 (see `docs/AUDIT.md`): skills taxonomy with
+  evidence-derived proficiency, gap analysis with recommendations, team gap
+  aggregation, spaced-retrieval review schedules, an author-time accessibility
+  publish gate, and a hash-chained audit log with verification/export.
+- Audit-fix pass in v0.6.0: cohort negative policy operators, stale-job
+  reclaim with lease fencing, atomic notification claiming, persisted proxy
+  replay nonces, secret-length and CIDR validation, enrolment guards on
+  progress/quiz evidence, draft-course assignment guard, next-cycle policy
+  application, HRIS privileged-role preservation, bounded due-date extension.
+- Offline prerequisites from v0.7.0: dedicated media signing key with
+  actor-bound media URLs, signed declarative course packages with idempotent
+  import, idempotent sync ledger (client event IDs), quiz attempt snapshots
+  with client IDs, and a hash-chained gradebook evidence export.
 - Session revocation, fingerprint binding, loopback-only demo sessions,
   streaming media validation and RFC-correct media ranges.
 - Strict CSP with no inline handlers or styles and no third-party runtime
   dependencies.
-- 138 automated tests.
+- 195 automated tests.
 
 ## Market study — what we copy and what we refuse
 
@@ -58,18 +71,22 @@ Udemy using 2026 sources.
    ready to export as declarative packs.
 4. **Replayable gradebook.** Grades derive from assignments and attempts with an
    audit trail, not self-reported scores.
-5. **Mastery paths and spaced retrieval.** Planned next increment beyond simple
-   ordered paths.
-6. **Author-time accessibility gate.** Planned validation before publish, not a
-   retrofitted checker.
+5. **Mastery paths and spaced retrieval.** Shipped in v0.6.0: quiz attempts
+   schedule reviews on a 3/7/21/60/120-day ladder; proficiency derives from
+   course evidence, never self-report.
+6. **Author-time accessibility gate.** Shipped in v0.6.0: publishing is blocked
+   until media lessons carry a transcript/alternative text and thumbnails
+   carry alt text.
 7. **Role-native home.** Learner, instructor, manager, admin and auditor see
    different, purposeful views.
 8. **Privacy-first zero outbound network.** YouTube is opt-in and framed from a
    privacy-enhanced origin; everything else stays local.
 9. **Offline static course packs with signed sync.** Planned for low-connectivity
    learners.
-10. **Simple roles and tenant isolation with CSS-only branding.** No plugin
-    architecture required to customise the experience.
+10. **Simple roles, tenant isolation planned, CSS-only branding.** One tenant
+    today (manager-subtree scoping); tenant context is sequenced below before
+    delegated administration. No plugin architecture required to customise the
+    experience.
 
 ## v0.5.0 — Enterprise identity and scale (shipped pilot slice)
 
@@ -106,22 +123,69 @@ Goal: make v0.4.0 safe to pilot with real people data and multiple teams.
 - **Accessibility regression pass.** Automated checks plus a manual keyboard and
   screen-reader checklist for every view.
 
-## v0.6.0 — Skills, mastery and offline (candidate)
+## v0.6.0 — Skills, mastery and trustworthy evidence (shipped)
 
-Goal: connect learning to capability and support learners without reliable
-network access.
+Goal: connect learning to capability, with evidence an auditor can replay.
 
-- Skills taxonomy, proficiency levels and learning-to-skill mapping.
-- Gap analysis per role and team, with explainable recommendations.
-- Mastery paths with spaced retrieval and re-assessment rules.
-- Author-time accessibility gate: alternative text, transcript and contrast
-  checks before publishing.
-- Offline static course packs with signed sync and conflict-safe progress merge.
-- Hash-chained gradebook audit export with replay verification.
-- Manager coaching insights grounded in completion and skill evidence, not
-  surveillance metrics.
+### Shipped in v0.6.0
 
-## v0.7.0 — Ecosystem and interoperability (candidate)
+- Skills taxonomy, proficiency levels (0–5) and course-to-skill mapping with
+  target levels. Completing a mapped course raises proficiency to the target;
+  manual/instructor assessments record provenance and are never downgraded by
+  course completion.
+- Gap analysis per learner (targets from assigned courses) with explainable
+  recommended next courses, plus team gap aggregation for manager coaching
+  conversations. No productivity scoring.
+- Spaced retrieval: quiz attempts schedule reviews (3/7/21/60/120-day ladder,
+  failures reset to 1 day) with a due-reviews queue.
+- Author-time accessibility gate on the publish transition: media lessons need
+  a transcript or alternative text; thumbnails need alt text. Advisory report
+  endpoint and course-view surfacing. (Automated contrast checking deferred —
+  there is no colour-token model to check against yet.)
+- Hash-chained audit log (SHA-256 `prev_hash`/`entry_hash`, genesis backfill in
+  migration 7) with `/audit/verify` and `/audit/export`.
+- The audit-fix pass documented in `docs/AUDIT.md` (17 findings).
+
+### Carried forward
+
+- **Offline course packs** moved to v0.7.0: they need per-user media access
+  control (signed URLs are unbound capability links today), a dedicated
+  signing key, declarative course packages, and an idempotent sync protocol.
+- **Question/attempt snapshots** for fully replayable grade evidence (v0.6.0
+  cycle-scopes evidence; editing a question after attempts still rewrites
+  stored answer meaning).
+- **Role/job-family skill requirements** (`job_family`/`job_code` targets) —
+  gap targets currently derive from assigned courses only.
+
+## v0.7.0 — Packages, offline sync and replayable evidence (shipped slice)
+
+Goal: support learners without reliable network access, on server
+prerequisites that are safe to build on.
+
+### Shipped in v0.7.0
+
+- Dedicated media signing key (`LMS_MEDIA_SIGNING_SECRET`, session-secret
+  fallback) and actor-bound media URLs (cross-user presentation rejected
+  when a session is present).
+- Declarative, versioned course packages: signed JSON manifests with
+  content hashes; export/verify/import APIs and catalog/course UI. Imports
+  land as drafts, never overwrite, and are idempotent by content hash.
+  Media is referenced by checksum (binaries are not embedded).
+- Idempotent sync ledger: `client_event_id` on progress/quiz events applied
+  at most once (single + batch APIs); quiz attempts accept client IDs.
+- Question/attempt snapshots: attempts store the questions as answered.
+- Hash-chained gradebook evidence export with audit verification verdict.
+
+### Carried forward to v0.8.0
+
+- Browser-side offline experience: service worker, local queue, pack
+  downloads for learners (server primitives shipped; client is not).
+- Media binary embedding/inline transfer in packages (checksum re-link only
+  today), and package *update* semantics for existing courses.
+- Full per-user media enforcement for anonymous loads (requires cookie
+  sessions or a media proxy; see v0.5 carried-forward hardening).
+
+## v0.8.0 — Ecosystem and interoperability (candidate)
 
 Goal: fit into the surrounding enterprise stack without becoming it.
 
@@ -161,7 +225,9 @@ AI is optional, human-reviewed and gated on data governance.
    relying party) must precede real employee data.
 2. Tenant context must land before delegated administration and cross-entity
    reporting.
-3. Content packages and access controls precede offline sync and SCORM.
+3. Content packages, per-user media access controls and a dedicated signing
+   key precede offline sync and SCORM (server prerequisites shipped in
+   v0.7.0; browser offline client and SCORM follow in v0.8.0).
 4. Search, events and analytics depend on a stable domain model and audit
    contract.
 5. Formal conformance evidence comes after the accessibility and operational

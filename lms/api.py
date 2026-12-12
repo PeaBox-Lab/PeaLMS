@@ -15,7 +15,8 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 
-from . import content, engagement, hris, jobs, media, notifications, reports, services
+from . import audit as audit_chain
+from . import content, engagement, hris, jobs, media, notifications, packages, reports, services, skills, syncing
 from .auth import issue_token, revoke_jti, rotate_session_epoch
 from .config import get_settings
 from .db import SCHEMA_VERSION
@@ -136,7 +137,11 @@ def create_session(req: Request) -> Result:
     if not settings.demo_mode:
         raise ApiError(403, "disabled",
                        "Demo sessions are disabled; configure enterprise authentication.")
-    loopback = {"", "-", "127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
+    # Audit fix (v0.6.0): an absent remote (""/"-" from direct handle()
+    # callers) must fail closed, never pass as loopback. Demo mode must still
+    # never be enabled behind a reverse proxy: the TCP peer would be the
+    # proxy itself, so every proxied client looks loopback (see SECURITY.md).
+    loopback = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
     if req.remote not in loopback and not settings.allow_remote_demo:
         raise ApiError(403, "disabled",
                        "Demo sessions are limited to loopback clients")
@@ -146,6 +151,9 @@ def create_session(req: Request) -> Result:
         raise ApiError(400, "validation_error", "Unknown role")
     if not actor:
         raise ApiError(400, "validation_error", "actor is required")
+    if actor != "demo-admin" and not services.get_employee(actor):
+        raise ApiError(400, "validation_error",
+                       "Demo actor must be a known employee (or demo-admin)")
     return Result({
         "token": issue_token(role, actor, fingerprint=req.fingerprint),
         "role": role,
@@ -340,6 +348,11 @@ def delete_lesson(req: Request, lesson_id: str) -> Result:
     return Result(content.delete_lesson(int(lesson_id), req.actor))
 
 
+def _learning_privileged(req: Request) -> bool:
+    return bool(req.can("complete_any") or req.can("manage_content")
+                or req.can("manage_learning") or req.can("manage_people"))
+
+
 def record_progress(req: Request, lesson_id: str) -> Result:
     req.require("read")
     employee_id = str(req.body.get("employee_id") or req.actor).strip()
@@ -350,6 +363,7 @@ def record_progress(req: Request, lesson_id: str) -> Result:
         position_seconds=req.body.get("position_seconds"),
         completed=bool(req.body.get("completed")),
         actor=req.actor,
+        privileged=_learning_privileged(req),
     ))
 
 
@@ -367,7 +381,8 @@ def submit_quiz(req: Request, lesson_id: str) -> Result:
     if employee_id != req.actor and not req.can("complete_any"):
         raise ApiError(403, "forbidden", "You may only submit your own quiz")
     return Result(content.submit_quiz(
-        employee_id, int(lesson_id), req.body.get("answers", []), req.actor
+        employee_id, int(lesson_id), req.body.get("answers", []), req.actor,
+        privileged=_learning_privileged(req),
     ), 201)
 
 
@@ -660,6 +675,181 @@ def audit(req: Request) -> Result:
         entity_type=req.query.get("entity_type"),
         limit=limit, offset=offset,
     ))
+
+
+def audit_verify(req: Request) -> Result:
+    req.require("audit")
+    return Result(audit_chain.verify_chain())
+
+
+def audit_export(req: Request) -> Result:
+    req.require("audit")
+    limit, offset = _paging(req, 100)
+    return Result(audit_chain.export_chain(limit=limit, offset=offset))
+
+
+def export_course_package(req: Request, course_code: str) -> Result:
+    req.require("manage_content")
+    return Result(packages.export_course(course_code, req.actor))
+
+
+def import_course_package(req: Request) -> Result:
+    req.require("manage_content")
+    data = req.body.get("package") or req.body
+    return Result(packages.import_package(data, req.actor), 201)
+
+
+def verify_course_package(req: Request) -> Result:
+    req.require("read")
+    data = req.body.get("package") or req.body
+    return Result(packages.verify_pack(data))
+
+
+def _sync_employee(req: Request) -> str:
+    employee_id = str(req.body.get("employee_id") or req.actor).strip()
+    if employee_id != req.actor and not req.can("complete_any"):
+        raise ApiError(403, "forbidden", "You may only sync your own events")
+    return employee_id
+
+
+def sync_event(req: Request) -> Result:
+    req.require("read")
+    return Result(syncing.apply_event(_sync_employee(req), req.body, req.actor))
+
+
+def sync_batch(req: Request) -> Result:
+    req.require("read")
+    return Result(syncing.apply_batch(
+        _sync_employee(req), req.body.get("events") or [], req.actor))
+
+
+def gradebook_export(req: Request) -> Result:
+    req.require("export")
+    employee_ids = None
+    if req.can("read_team") and not (req.can("manage_people") or req.can("audit")):
+        employee_ids = services.manager_subtree(req.actor)
+    return Result(reports.gradebook_export(
+        employee_ids=employee_ids, department=req.query.get("department")))
+
+
+def course_accessibility(req: Request, course_code: str) -> Result:
+    if not (req.can("manage_content") or req.can("manage_learning")):
+        req.require("manage_content")
+    if not services.get_course(str(course_code).strip().upper()):
+        raise ApiError(404, "not_found", "Course not found")
+    return Result(content.accessibility_report(course_code))
+
+
+# ---------------------------------------------------------------------------
+# Skills, mastery and spaced retrieval (v0.6.0)
+# ---------------------------------------------------------------------------
+
+def _require_skill_admin(req: Request) -> None:
+    if not (req.can("manage_learning") or req.can("manage_content")):
+        req.require("manage_learning")
+
+
+def list_skills(req: Request) -> Result:
+    req.require("read")
+    return Result(skills.list_skills(
+        q=req.query.get("q"),
+        active_only=_bool_param(req, "active_only"),
+        category=req.query.get("category"),
+    ))
+
+
+def get_skill(req: Request, skill_id: str) -> Result:
+    req.require("read")
+    data = skills.get_skill(int(skill_id))
+    if not data:
+        raise ApiError(404, "not_found", "Skill not found")
+    return Result(data)
+
+
+def create_skill(req: Request) -> Result:
+    req.require("manage_learning")
+    return Result(skills.create_skill(req.body, req.actor), 201)
+
+
+def update_skill(req: Request, skill_id: str) -> Result:
+    req.require("manage_learning")
+    return Result(skills.update_skill(int(skill_id), req.body, req.actor))
+
+
+def delete_skill(req: Request, skill_id: str) -> Result:
+    req.require("manage_learning")
+    return Result(skills.delete_skill(int(skill_id), req.actor))
+
+
+def list_course_skills(req: Request, course_code: str) -> Result:
+    req.require("read")
+    return Result(skills.course_skills(course_code))
+
+
+def map_course_skill(req: Request, course_code: str) -> Result:
+    _require_skill_admin(req)
+    return Result(skills.map_course_skill(course_code, req.body, req.actor), 201)
+
+
+def unmap_course_skill(req: Request, course_code: str, skill_id: str) -> Result:
+    _require_skill_admin(req)
+    return Result(skills.unmap_course_skill(course_code, int(skill_id), req.actor))
+
+
+def employee_skill_profile(req: Request, employee_id: str) -> Result:
+    req.require("read")
+    if not _may_view_employee(req, employee_id):
+        raise ApiError(403, "forbidden", "You may only view this learner's skills")
+    if not services.get_employee(employee_id):
+        raise ApiError(404, "not_found", "Employee not found")
+    return Result({
+        "employee_id": employee_id,
+        "skills": skills.employee_profile(employee_id),
+        "gaps": skills.gap_analysis(employee_id),
+    })
+
+
+def assess_employee_skill(req: Request, employee_id: str) -> Result:
+    if not (req.can("manage_learning") or req.can("complete_any")):
+        req.require("manage_learning")
+    if not services.get_employee(employee_id):
+        raise ApiError(404, "not_found", "Employee not found")
+    source = str(req.body.get("source", "assessment")).strip().lower()
+    if source not in ("assessment", "manual"):
+        raise ApiError(400, "validation_error",
+                       "source must be assessment or manual")
+    return Result(skills.set_employee_skill(
+        employee_id, req.body, req.actor, source=source), 201)
+
+
+def skill_gaps(req: Request) -> Result:
+    req.require("read")
+    employee_id = _engagement_learner(req)
+    return Result(skills.gap_analysis(employee_id))
+
+
+def team_skill_gaps(req: Request) -> Result:
+    req.require("read")
+    if req.can("manage_people") or req.can("manage_learning") or req.can("audit"):
+        found = services.search_employees(
+            department=req.query.get("department") or None, limit=500,
+        )["items"]
+        employee_ids = [item["employee_id"] for item in found]
+    elif req.can("read_team"):
+        employee_ids = [req.actor] + services.manager_subtree(req.actor)
+    else:
+        employee_ids = [req.actor]
+    return Result({
+        "employee_count": len(employee_ids),
+        "gaps": skills.team_gaps(employee_ids),
+    })
+
+
+def review_queue(req: Request) -> Result:
+    req.require("read")
+    employee_id = _engagement_learner(req)
+    due = content.list_review_queue(employee_id)
+    return Result({"employee_id": employee_id, "due": due, "count": len(due)})
 
 
 def import_jobs(req: Request) -> Result:
@@ -1063,6 +1253,28 @@ ROUTES: list[Route] = [
     ("GET", re.compile(r"^/outbox$"), list_deliveries),
     ("GET", re.compile(r"^/reports/compliance\.csv$"), compliance_csv),
     ("GET", re.compile(r"^/audit$"), audit),
+    ("GET", re.compile(r"^/audit/verify$"), audit_verify),
+    ("GET", re.compile(r"^/audit/export$"), audit_export),
+    ("GET", re.compile(r"^/courses/(?P<course_code>[^/]+)/accessibility$"), course_accessibility),
+    ("GET", re.compile(r"^/skills$"), list_skills),
+    ("POST", re.compile(r"^/skills$"), create_skill),
+    ("GET", re.compile(r"^/skills/gaps$"), skill_gaps),
+    ("GET", re.compile(r"^/skills/team-gaps$"), team_skill_gaps),
+    ("GET", re.compile(r"^/skills/(?P<skill_id>\d+)$"), get_skill),
+    ("PATCH", re.compile(r"^/skills/(?P<skill_id>\d+)$"), update_skill),
+    ("DELETE", re.compile(r"^/skills/(?P<skill_id>\d+)$"), delete_skill),
+    ("GET", re.compile(r"^/courses/(?P<course_code>[^/]+)/skills$"), list_course_skills),
+    ("POST", re.compile(r"^/courses/(?P<course_code>[^/]+)/skills$"), map_course_skill),
+    ("DELETE", re.compile(r"^/courses/(?P<course_code>[^/]+)/skills/(?P<skill_id>\d+)$"), unmap_course_skill),
+    ("GET", re.compile(r"^/employees/(?P<employee_id>[^/]+)/skills$"), employee_skill_profile),
+    ("POST", re.compile(r"^/employees/(?P<employee_id>[^/]+)/skills$"), assess_employee_skill),
+    ("GET", re.compile(r"^/review-queue$"), review_queue),
+    ("GET", re.compile(r"^/courses/(?P<course_code>[^/]+)/package$"), export_course_package),
+    ("POST", re.compile(r"^/packages/import$"), import_course_package),
+    ("POST", re.compile(r"^/packages/verify$"), verify_course_package),
+    ("POST", re.compile(r"^/sync/events$"), sync_event),
+    ("POST", re.compile(r"^/sync/batch$"), sync_batch),
+    ("GET", re.compile(r"^/reports/gradebook-export$"), gradebook_export),
     ("GET", re.compile(r"^/import-jobs$"), import_jobs),
     ("POST", re.compile(r"^/hris/analyze$"), hris_analyze),
     ("POST", re.compile(r"^/hris/apply$"), hris_apply),

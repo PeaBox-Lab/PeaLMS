@@ -4,10 +4,10 @@
   --bg: #f5f7fa;
   --card: #ffffff;
   --text: #1f2937;
-  --muted: #64748b;
+  --muted: #475569;
   --border: #dbe3ec;
   --green: #2e7d32;
-  --amber: #8a5600;
+  --amber: #7c4a03;
   --red: #b42318;
   --shadow: 0 5px 18px rgba(23, 54, 93, 0.08);
 }
@@ -64,7 +64,12 @@ button {
 }
 button:hover { filter: brightness(0.94); }
 button:disabled { opacity: 0.55; cursor: not-allowed; }
-button.secondary { background: #fff; color: var(--navy); border-color: #b9c9dc; }
+button.secondary { background: #fff; color: var(--navy); border-color: #7d93ad; }
+.upload-label {
+  display: inline-flex; align-items: center; background: #fff; color: var(--navy);
+  border: 1px solid #7d93ad; border-radius: 7px; padding: 9px 14px;
+  font-weight: 700; cursor: pointer; font-size: 14px;
+}
 button.ghost { background: transparent; color: #fff; border-color: #7790ad; }
 button.bell { background: #fff; color: var(--navy); border-color: #fff; display: inline-flex; align-items: center; gap: 6px; }
 .pill {
@@ -73,7 +78,8 @@ button.bell { background: #fff; color: var(--navy); border-color: #fff; display:
 }
 
 button:focus-visible, input:focus, select:focus, textarea:focus, a:focus {
-  outline: 3px solid #a8cff4; outline-offset: 2px;
+  outline: 3px solid #2e75b6; outline-offset: 2px;
+  box-shadow: 0 0 0 5px #ffffff;
 }
 
 nav {
@@ -100,7 +106,7 @@ main { max-width: 1320px; margin: auto; padding: 28px 24px 60px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 .stack > * + * { margin-top: 18px; }
-.grid.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; }
+.grid.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 18px; }
 
 article {
   background: var(--card); border: 1px solid var(--border);
@@ -153,7 +159,7 @@ code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 12p
 
 label { display: block; margin: 10px 0; font-size: 13px; color: #334155; font-weight: 600; }
 input, select, textarea {
-  width: 100%; margin-top: 4px; padding: 9px 10px; border: 1px solid #c7d3e1;
+  width: 100%; margin-top: 4px; padding: 9px 10px; border: 1px solid #7d93ad;
   border-radius: 7px; background: #fff; color: var(--text); font: inherit;
 }
 textarea { min-height: 80px; resize: vertical; }
@@ -203,7 +209,9 @@ dialog menu { display: flex; justify-content: flex-end; gap: 10px; padding: 0; m
 .tag.type-video { background: #e8eefc; color: #1d4ed8; }
 .tag.type-youtube { background: #fde8e6; color: #b42318; }
 .tag.type-link { background: #eef7ee; color: #2e7d32; }
-.tag.type-quiz { background: #fdf1d8; color: #a16207; }
+.tag.type-quiz { background: #fdf1d8; color: #854d0e; }
+.transcript { margin-top: 12px; border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; background: #fff; }
+.transcript summary { cursor: pointer; font-weight: 700; color: var(--navy); }
 
 /* course page */
 .back-link { background: none; border: 0; color: var(--blue); padding: 0 0 8px; font-weight: 700; cursor: pointer; }
@@ -254,7 +262,7 @@ dialog menu { display: flex; justify-content: flex-end; gap: 10px; padding: 0; m
 .lesson-row.active .lesson-link:hover { background: transparent; }
 .lesson-dot {
   display: inline-grid; place-items: center; width: 20px; height: 20px;
-  border-radius: 50%; border: 2px solid #c7d3e1; font-size: 11px; flex: 0 0 auto; color: #fff;
+  border-radius: 50%; border: 2px solid #7d93ad; font-size: 11px; flex: 0 0 auto; color: #fff;
 }
 .lesson-dot.done { background: var(--green); border-color: var(--green); }
 .lesson-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -262,7 +270,7 @@ dialog menu { display: flex; justify-content: flex-end; gap: 10px; padding: 0; m
 .lesson-meta small { color: var(--muted); }
 .mini-actions { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 10px 6px; }
 button.icon {
-  background: #fff; color: var(--navy); border: 1px solid #c7d3e1;
+  background: #fff; color: var(--navy); border: 1px solid #7d93ad;
   padding: 3px 8px; font-size: 12px; border-radius: 6px;
 }
 button.icon.danger { color: var(--red); border-color: #f3c2bd; }
@@ -329,4 +337,13 @@ button.small { padding: 5px 10px; font-size: 13px; }
   main { padding: 20px 14px 48px; }
   .page-title h1 { font-size: 23px; }
   nav { top: 0; position: static; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

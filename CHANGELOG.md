@@ -2,6 +2,97 @@
 
 All notable product changes are documented here.
 
+## 0.7.0 — 2026-12-12
+
+### Added
+
+- Signed declarative course packages: export any course as a JSON manifest
+  with content hash + HMAC signature (`GET /courses/{code}/package`), verify
+  (`POST /packages/verify`), and import as a new draft course
+  (`POST /packages/import`, catalog UI). Imports never overwrite existing
+  courses; re-importing the same manifest is idempotent. Media binaries are
+  referenced by checksum and re-linked when present locally.
+- Idempotent offline-sync ledger (`POST /sync/events`, `POST /sync/batch`):
+  client-generated event IDs apply at most once; retries return the stored
+  result; invalid events are not stored. Quiz attempts accept
+  `client_attempt_id` with the same semantics.
+- Quiz attempt snapshots: every attempt stores the questions exactly as
+  answered (prompt, options, correct index, explanation, pass score), so
+  later question edits cannot rewrite historical evidence.
+- Hash-chained gradebook evidence export (`GET /reports/gradebook-export`):
+  per-employee grades with the audit chain head and verification verdict,
+  scoped like the compliance CSV.
+- Dedicated media signing key (`LMS_MEDIA_SIGNING_SECRET`, ≥32 chars when
+  set, falls back to the session secret) and actor-bound media URLs: a link
+  minted for one user is rejected when presented with another user's session.
+- Schema migration 8: `course_packages`, `sync_events`, attempt
+  `client_attempt_id` (unique where present) and `question_snapshot_json`.
+
+### Tests
+
+- 195 automated tests, including 22 v0.7.0 package/sync/snapshot/media-key
+  and gradebook-export tests.
+
+## 0.6.0 — 2026-12-12
+
+Full review in `docs/AUDIT.md`.
+
+### Added
+
+- Skills taxonomy with course-to-skill mapping and target proficiency levels;
+  completing a mapped course awards evidence-derived proficiency; manual
+  assessments record provenance.
+- Explainable per-learner gap analysis with recommended courses and
+  team-level gap aggregation for coaching conversations.
+- Spaced-retrieval review schedules (3/7/21/60/120-day ladder) driven by quiz
+  attempts, with a due-reviews queue API and UI.
+- Author-time accessibility publish gate: media lessons require a transcript
+  or alternative text, thumbnails require alt text; report endpoint and
+  course-view surfacing; transcripts render in the lesson player.
+- SHA-256 hash-chained audit log (`prev_hash`/`entry_hash`) with migration
+  backfill, `/audit/verify` and `/audit/export`.
+- Schema migration 7: skills tables, review schedules, lesson alt/transcript,
+  course thumbnail alt text, audit hash columns, persisted proxy nonces,
+  notification claim timestamps.
+
+### Fixed (audit pass)
+
+- Cohort negative policy operators matched every employee (`operator[3:]` →
+  `[4:]`); the v0.4.0 changelog claim is corrected.
+- Crashed workers stranded jobs in `running`: stale-lease reclaim plus
+  worker lease fencing on complete/fail.
+- Notification delivery is now atomically claimed (`queued → sending` with
+  stale-claim reclaim); permanent SMTP failures dead-letter immediately.
+- Proxy replay nonces persist in the database (survive restarts/replicas).
+- Demo session minting fails closed without a loopback remote and requires a
+  known employee actor; startup warning against demo mode behind a proxy.
+- Explicit HMAC secrets must be ≥32 characters; trusted-proxy CIDRs validated
+  at startup.
+- Media uploads are authorized before spooling to disk; socket timeout;
+  certificate codes redacted from access logs; HSTS forwarded-proto only from
+  trusted proxies.
+- Lesson progress/quiz evidence requires enrolment (privileged recorders and
+  retrieval-review retakes excepted); gradebook evidence is cycle-scoped.
+- Only published, active courses can be assigned (manual/policy/path);
+  `apply_policies` now starts recertification cycles correctly.
+- HRIS preserves non-HRIS privileged role grants while re-deriving
+  manager/instructor roles.
+- External video URLs rejected at authoring (previously accepted, then
+  CSP-blocked); due-date extension bounded; prerequisites validated and
+  enforced at self-enrolment; path creation de-duplicates courses; exempted
+  assignments no longer grant discussion access; CSV formula check covers
+  leading-whitespace formulae; create-course URL validation matches update.
+- Frontend: demo controls honour `demo_mode` (hybrid fix), focus moves to the
+  new view, WCAG contrast fixes (muted text, focus ring, quiz tag, borders),
+  malformed hash escapes no longer throw, verification results are a live
+  region, scrollable tables are keyboard-focusable, reduced-motion support,
+  CSP narrowed to `youtube-nocookie.com` only.
+
+### Tests
+
+- 173 automated tests, including 35 v0.6.0 skills/mastery/gate/hash-chain and
+  audit-regression tests.
+
 ## 0.5.0 — 2026-11-26
 
 ### Added
